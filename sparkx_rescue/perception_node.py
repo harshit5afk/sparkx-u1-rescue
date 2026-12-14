@@ -49,7 +49,7 @@ class PerceptionNode(Node):
 
         self.declare_parameter('yolo_model', 'yolov8n.pt')
         self.declare_parameter('yolo_conf', 0.45)
-        self.declare_parameter('process_hz', 0.8)
+        self.declare_parameter('process_hz', 1.2)
         self.declare_parameter('max_detect_range', 3.1)
         self.declare_parameter('low_light_thresh', 90.0)
         self.declare_parameter('enable_opencv_survivor_vest', True)
@@ -185,7 +185,7 @@ class PerceptionNode(Node):
                 (
                     'survivor',
                     'survivor',
-                    [(np.array([9, 145, 85]), np.array([20, 255, 255]))],
+                    [(np.array([11, 175, 100]), np.array([18, 255, 255]))],
                     0.25,
                     2.0,
                 )
@@ -200,9 +200,10 @@ class PerceptionNode(Node):
             mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
             contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            req_area = max(950, int(0.0032 * h * w)) if category == 'survivor' else min_area
             for cnt in contours:
                 area = cv2.contourArea(cnt)
-                if area < min_area:
+                if area < req_area:
                     continue
                 x, y, bw, bh = cv2.boundingRect(cnt)
                 ar = bw / max(float(bh), 1.0)

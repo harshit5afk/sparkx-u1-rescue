@@ -1,8 +1,9 @@
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 import cv2
 import rclpy
@@ -59,8 +60,8 @@ DASHBOARD_HTML = """<!doctype html>
       </div>
     </div>
     <div class="card">
-      <div style="font-weight:600;margin-bottom:8px;">Live Robot Camera (YOLO + OpenCV)</div>
-      <img id="cam" src="/frame.jpg" alt="Waiting for camera stream..." />
+      <div style="font-weight:600;margin-bottom:8px;">Live Robot Camera (10 FPS + Detections)</div>
+      <img id="cam" src="/stream.mjpg" alt="Waiting for camera stream..." />
     </div>
     <div class="card">
       <div style="font-weight:600;">Survivors & Hints</div>
@@ -111,10 +112,7 @@ async function refresh() {
 }
 function downloadJson() { window.location = '/api/memory.json'; }
 async function returnBase() { await fetch('/api/return_to_base', {method: 'POST'}); }
-setInterval(() => {
-  refresh();
-  document.getElementById('cam').src = '/frame.jpg?t=' + Date.now();
-}, 800);
+setInterval(refresh, 1000);
 refresh();
 </script>
 </body>
@@ -123,7 +121,7 @@ refresh();
 
 
 class WebDashboardNode(Node):
-    """Lightweight read-only web dashboard exposing mission state, memory JSON, and live camera."""
+    """Lightweight web dashboard streaming smooth 10 FPS camera + detection boxes and mission state."""
 
     def __init__(self) -> None:
         super().__init__('web_dashboard')
@@ -136,13 +134,17 @@ class WebDashboardNode(Node):
         )
         self.bridge = CvBridge()
         self.lock = threading.Lock()
-        self.mission_status = {}
-        self.scene_decision = {}
+        self.mission_status: Dict[str, Any] = {}
+        self.scene_decision: Dict[str, Any] = {}
+        self.latest_dets: List[Dict[str, Any]] = []
+        self.latest_dets_wall: float = 0.0
         self.latest_jpg: Optional[bytes] = None
+        self.last_encode_wall: float = 0.0
 
         self.create_subscription(String, '/sparkx/mission_status', self._status_cb, 10)
         self.create_subscription(String, '/sparkx/scene_decision', self._scene_cb, 10)
-        self.create_subscription(Image, '/sparkx/debug_image', self._img_cb, 5)
+        self.create_subscription(String, '/sparkx/detections', self._det_cb, 10)
+        self.create_subscription(Image, '/camera/image_raw', self._img_cb, 5)
         self.return_pub = self.create_publisher(Bool, '/sparkx/return_to_base', 10)
 
         node_ref = self
@@ -194,6 +196,25 @@ class WebDashboardNode(Node):
                         self.send_header('Content-Length', str(len(jpg)))
                         self.end_headers()
                         self.wfile.write(jpg)
+                elif path == '/stream.mjpg':
+                    self.send_response(200)
+                    self.send_header('Cache-Control', 'no-cache, private')
+                    self.send_header('Pragma', 'no-cache')
+                    self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+                    self.end_headers()
+                    try:
+                        while rclpy.ok():
+                            with node_ref.lock:
+                                jpg = node_ref.latest_jpg
+                            if jpg is not None:
+                                self.wfile.write(b'--frame\r\n')
+                                self.wfile.write(b'Content-Type: image/jpeg\r\n')
+                                self.wfile.write(f'Content-Length: {len(jpg)}\r\n\r\n'.encode('ascii'))
+                                self.wfile.write(jpg)
+                                self.wfile.write(b'\r\n')
+                            time.sleep(0.1)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -209,7 +230,11 @@ class WebDashboardNode(Node):
                     self.send_response(404)
                     self.end_headers()
 
-        self.server = ThreadingHTTPServer(('0.0.0.0', self.port), Handler)
+        class ReusableServer(ThreadingHTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        self.server = ReusableServer(('0.0.0.0', self.port), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.get_logger().info(f'WebDashboard live at http://localhost:{self.port}')
@@ -230,10 +255,34 @@ class WebDashboardNode(Node):
         except Exception:
             pass
 
+    def _det_cb(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+            with self.lock:
+                self.latest_dets = data.get('detections', [])
+                self.latest_dets_wall = time.monotonic()
+        except Exception:
+            pass
+
     def _img_cb(self, msg: Image) -> None:
+        now = time.monotonic()
+        if now - self.last_encode_wall < 0.09:
+            return
+        self.last_encode_wall = now
         try:
             bgr = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
-            ok, buf = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+            with self.lock:
+                dets = list(self.latest_dets) if (now - self.latest_dets_wall < 1.8) else []
+            for det in dets:
+                bbox = det.get('bbox')
+                if not bbox or len(bbox) != 4:
+                    continue
+                x1, y1, x2, y2 = [int(v) for v in bbox]
+                color = (0, 140, 255) if det.get('category') == 'survivor' else (255, 200, 0)
+                cv2.rectangle(bgr, (x1, y1), (x2, y2), color, 2)
+                tag = f"{det.get('label', '')} {det.get('distance', '')}m"
+                cv2.putText(bgr, tag, (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+            ok, buf = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
             if ok:
                 with self.lock:
                     self.latest_jpg = buf.tobytes()

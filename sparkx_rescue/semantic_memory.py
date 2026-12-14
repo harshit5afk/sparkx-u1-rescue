@@ -102,6 +102,15 @@ class SemanticMemory:
                 surv['cooldown_until'] = time.time() + seconds
                 break
 
+    def reject_false_survivor(self, survivor_id: str) -> None:
+        for i, surv in enumerate(self.survivors):
+            if surv['id'] == survivor_id:
+                if surv['observations'] <= 3:
+                    self.survivors.pop(i)
+                else:
+                    surv['cooldown_until'] = time.time() + 30.0
+                break
+
     def mark_survivor_rescued(self, survivor_id: str, hint: Optional[Dict[str, Any]]) -> None:
         for surv in self.survivors:
             if surv['id'] == survivor_id:

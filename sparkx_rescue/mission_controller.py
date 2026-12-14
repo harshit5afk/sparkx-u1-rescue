@@ -35,7 +35,7 @@ class MissionController(Node):
         self.declare_parameter('output_dir', os.path.expanduser('~/sparkx_outputs'))
         self.declare_parameter('approach_standoff_m', 0.95)
         self.declare_parameter('assist_distance_m', 1.35)
-        self.declare_parameter('mission_timeout_sec', 540.0)
+        self.declare_parameter('mission_timeout_sec', 720.0)
         self.declare_parameter('min_explore_sec', 60.0)
         self.declare_parameter('explore_stagnant_sec', 90.0)
 
@@ -558,9 +558,11 @@ class MissionController(Node):
                         self._set_explore(True)
                         self._set_state('EXPLORE')
                 else:
-                    self.get_logger().warn('Rescue not confirmed; re-approaching survivor.')
-                    self.nav_in_flight = False
-                    self._set_state('APPROACH_SURVIVOR')
+                    self.get_logger().warn(f"Rescue rejected for {self.active_survivor['id']}; filtering false/distant target and resuming exploration.")
+                    self.memory.reject_false_survivor(self.active_survivor['id'])
+                    self.active_survivor = None
+                    self._set_explore(True)
+                    self._set_state('EXPLORE')
                 return
 
             if now - self.rescue_req_sent_wall > 4.0:
