@@ -67,7 +67,9 @@ class MissionController(Node):
 
         self.state: str = 'INIT'
         self.start_wall: float = time.monotonic()
+        self.completed_elapsed_sec: Optional[float] = None
         self.state_entered_wall: float = time.monotonic()
+        self.blocked_since_wall: Optional[float] = None
         self.last_motion_wall: float = time.monotonic()
         self.last_motion_pose: Optional[Tuple[float, float]] = None
         self.explore_status_str: str = ''
@@ -98,6 +100,8 @@ class MissionController(Node):
             self.get_logger().info(f'STATE: {self.state} -> {new_state}')
             self.state = new_state
             self.state_entered_wall = time.monotonic()
+            if new_state in ('MISSION_COMPLETE', 'MISSION_INCOMPLETE') and self.completed_elapsed_sec is None:
+                self.completed_elapsed_sec = round(time.monotonic() - self.start_wall, 1)
 
     def _get_robot_pose(self) -> Optional[Tuple[float, float, float]]:
         for base_frame in ('base_footprint', 'base_link'):
@@ -138,6 +142,11 @@ class MissionController(Node):
                 if is_new:
                     self.get_logger().info(f'New survivor detected: {sid} at ({mx:.2f}, {my:.2f}) via {source}')
             else:
+                if source == 'yolo' and any(
+                    math.hypot(float(mx) - s['x'], float(my) - s['y']) <= 1.2
+                    for s in self.memory.survivors
+                ):
+                    continue
                 self.memory.record_landmark(label, float(mx), float(my), conf, source)
 
     def _scene_cb(self, msg: String) -> None:
@@ -145,10 +154,16 @@ class MissionController(Node):
             self.last_scene_decision = json.loads(msg.data)
         except Exception:
             return
+        now = time.monotonic()
         if self.last_scene_decision.get('is_blocked') and self.state in ('EXPLORE', 'APPROACH_SURVIVOR', 'NAVIGATE_CLUE'):
-            pose = self._get_robot_pose()
-            if pose is not None:
-                self.memory.record_blocked_route(pose[0], pose[1], 'ml_blocked_passage')
+            if self.blocked_since_wall is None:
+                self.blocked_since_wall = now
+            elif now - self.blocked_since_wall >= 2.5:
+                pose = self._get_robot_pose()
+                if pose is not None:
+                    self.memory.record_blocked_route(pose[0], pose[1], 'ml_blocked_passage')
+        else:
+            self.blocked_since_wall = None
 
     def _explore_status_cb(self, msg: ExploreStatus) -> None:
         self.explore_status_str = str(msg.status).strip().lower()
@@ -283,14 +298,27 @@ class MissionController(Node):
             self.get_logger().warn(f'Could not save final map automatically: {exc}')
 
     def _publish_status(self) -> None:
+        elapsed = (
+            self.completed_elapsed_sec
+            if self.completed_elapsed_sec is not None
+            else round(time.monotonic() - self.start_wall, 1)
+        )
         msg = String()
         msg.data = json.dumps({
             'state': self.state,
-            'elapsed_sec': round(time.monotonic() - self.start_wall, 1),
+            'elapsed_sec': elapsed,
             'scene': self.last_scene_decision.get('scene_class', 'unknown'),
             'summary': self.memory.to_dict()['summary'],
         })
         self.status_pub.publish(msg)
+
+    def _finish_mission(self) -> None:
+        summary = self.memory.to_dict()['summary']
+        all_done = (
+            summary['total_survivors_rescued'] >= summary['total_survivors_detected']
+            and summary['pending_clues_unresolved'] == 0
+        )
+        self._set_state('MISSION_COMPLETE' if all_done else 'MISSION_INCOMPLETE')
 
     def _loop(self) -> None:
         now = time.monotonic()
@@ -318,14 +346,18 @@ class MissionController(Node):
                 self._set_state('EXPLORE')
             return
 
-        if self.state == 'MISSION_COMPLETE':
+        if self.state in ('MISSION_COMPLETE', 'MISSION_INCOMPLETE'):
             self._stop_robot()
             self._save_final_outputs()
             return
 
-        # Global timeout / forced return check (unless already returning or rescuing)
-        if (self.force_return or (now - self.start_wall >= self.mission_timeout)) and self.state not in (
-            'RETURN_TO_BASE', 'MISSION_COMPLETE', 'CONFIRM_RESCUE'
+        # Global timeout / forced return check (grant +60s grace if actively rescuing)
+        timed_out = (now - self.start_wall >= self.mission_timeout) and (
+            self.state not in ('APPROACH_SURVIVOR', 'CONFIRM_RESCUE')
+            or (now - self.start_wall >= self.mission_timeout + 60.0)
+        )
+        if (self.force_return or timed_out) and self.state not in (
+            'RETURN_TO_BASE', 'MISSION_COMPLETE', 'MISSION_INCOMPLETE', 'CONFIRM_RESCUE'
         ):
             self._set_explore(False)
             self._cancel_nav_goal()
@@ -647,19 +679,19 @@ class MissionController(Node):
 
         if self.state == 'RETURN_TO_BASE':
             if pose is None or self.memory.rescue_base is None:
-                self._set_state('MISSION_COMPLETE')
+                self._finish_mission()
                 return
             bx = self.memory.rescue_base['x']
             by = self.memory.rescue_base['y']
             if math.hypot(pose[0] - bx, pose[1] - by) <= 0.65:
                 self._cancel_nav_goal()
                 self._stop_robot()
-                self._set_state('MISSION_COMPLETE')
+                self._finish_mission()
                 return
 
             if not self.nav_in_flight:
                 if self.nav_result_status == 4:
-                    self._set_state('MISSION_COMPLETE')
+                    self._finish_mission()
                     return
                 if self.nav_result_status is not None:
                     self.memory.record_blocked_route(pose[0], pose[1], 'return_to_base_replan')
@@ -667,7 +699,7 @@ class MissionController(Node):
                 self._send_nav_goal(bx, by, 0.0)
             elif now - self.state_entered_wall > 60.0:
                 self._cancel_nav_goal()
-                self._set_state('MISSION_COMPLETE')
+                self._finish_mission()
 
 
 def main(args=None) -> None:

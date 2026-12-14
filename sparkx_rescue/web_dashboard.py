@@ -84,7 +84,7 @@ async function refresh() {
     const st = ms.state || 'WAITING';
     const badge = document.getElementById('state');
     badge.textContent = st;
-    badge.className = 'badge ' + (st === 'MISSION_COMPLETE' ? 'ok' : (st.includes('CLUE') || st.includes('APPROACH') ? 'warn' : ''));
+    badge.className = 'badge ' + (st === 'MISSION_COMPLETE' ? 'ok' : (st === 'MISSION_INCOMPLETE' || st.includes('CLUE') || st.includes('APPROACH') ? 'warn' : ''));
     document.getElementById('elapsed').textContent = (ms.elapsed_sec || 0) + 's';
     const sc = d.scene_decision || {};
     document.getElementById('scene').textContent = sc.scene_class || ms.scene || '-';
