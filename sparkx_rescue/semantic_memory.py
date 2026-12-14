@@ -1,0 +1,193 @@
+import json
+import math
+import os
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+
+def _norm_label(text: str) -> str:
+    return text.strip().lower().replace(' ', '_').replace('-', '_')
+
+
+class SemanticMemory:
+    """Persistent semantic memory storing landmarks, deduplicated survivors, routes, and clues."""
+
+    def __init__(self, survivor_merge_radius: float = 1.5, landmark_merge_radius: float = 1.6) -> None:
+        self.survivor_merge_radius = survivor_merge_radius
+        self.landmark_merge_radius = landmark_merge_radius
+        self.rescue_base: Optional[Dict[str, float]] = None
+        self.landmarks: Dict[str, Dict[str, Any]] = {}
+        self.survivors: List[Dict[str, Any]] = []
+        self.explored_waypoints: List[Dict[str, float]] = []
+        self.blocked_routes: List[Dict[str, Any]] = []
+        self.pending_clues: List[Dict[str, Any]] = []
+        self._next_survivor_id: int = 1
+
+    def set_rescue_base(self, x: float, y: float) -> None:
+        if self.rescue_base is None:
+            self.rescue_base = {'x': round(float(x), 3), 'y': round(float(y), 3)}
+
+    def record_explored_waypoint(self, x: float, y: float, min_step: float = 1.0) -> None:
+        if self.explored_waypoints:
+            last = self.explored_waypoints[-1]
+            if math.hypot(x - last['x'], y - last['y']) < min_step:
+                return
+        self.explored_waypoints.append({
+            'x': round(float(x), 3),
+            'y': round(float(y), 3),
+            'timestamp': round(time.time(), 2),
+        })
+
+    def record_landmark(self, label: str, x: float, y: float, confidence: float, source: str) -> str:
+        base = _norm_label(label)
+        for key, lm in self.landmarks.items():
+            if key == base or key.startswith(f'{base}_'):
+                if math.hypot(x - lm['x'], y - lm['y']) <= self.landmark_merge_radius * 2.0:
+                    n = lm['observations']
+                    lm['x'] = round((lm['x'] * n + x) / (n + 1), 3)
+                    lm['y'] = round((lm['y'] * n + y) / (n + 1), 3)
+                    lm['observations'] = n + 1
+                    lm['confidence'] = round(max(lm['confidence'], confidence), 3)
+                    return key
+
+        key = base if base not in self.landmarks else f'{base}_{len(self.landmarks) + 1}'
+        self.landmarks[key] = {
+            'label': key,
+            'x': round(float(x), 3),
+            'y': round(float(y), 3),
+            'confidence': round(float(confidence), 3),
+            'source': source,
+            'observations': 1,
+            'first_seen': round(time.time(), 2),
+        }
+        return key
+
+    def record_survivor(self, x: float, y: float, confidence: float, source: str) -> Tuple[str, bool]:
+        """Reconcile repeated observations so the same survivor is never counted twice."""
+        for surv in self.survivors:
+            if math.hypot(x - surv['x'], y - surv['y']) <= self.survivor_merge_radius:
+                n = surv['observations']
+                surv['x'] = round((surv['x'] * n + x) / (n + 1), 3)
+                surv['y'] = round((surv['y'] * n + y) / (n + 1), 3)
+                surv['observations'] = n + 1
+                surv['confidence'] = round(max(surv['confidence'], confidence), 3)
+                return surv['id'], False
+
+        sid = f'survivor_{self._next_survivor_id}'
+        self._next_survivor_id += 1
+        self.survivors.append({
+            'id': sid,
+            'x': round(float(x), 3),
+            'y': round(float(y), 3),
+            'confidence': round(float(confidence), 3),
+            'source': source,
+            'observations': 1,
+            'status': 'detected',
+            'hint': None,
+            'cooldown_until': 0.0,
+            'first_seen': round(time.time(), 2),
+        })
+        return sid, True
+
+    def get_next_unrescued_survivor(self) -> Optional[Dict[str, Any]]:
+        now = time.time()
+        for surv in self.survivors:
+            if surv['status'] == 'detected' and now >= float(surv.get('cooldown_until', 0.0)):
+                return surv
+        return None
+
+    def set_survivor_cooldown(self, survivor_id: str, seconds: float = 25.0) -> None:
+        for surv in self.survivors:
+            if surv['id'] == survivor_id:
+                surv['cooldown_until'] = time.time() + seconds
+                break
+
+    def mark_survivor_rescued(self, survivor_id: str, hint: Optional[Dict[str, Any]]) -> None:
+        for surv in self.survivors:
+            if surv['id'] == survivor_id:
+                surv['status'] = 'rescued'
+                surv['rescued_at'] = round(time.time(), 2)
+                surv['hint'] = hint
+                break
+        if hint and hint.get('landmark'):
+            self.add_clue(
+                landmark=str(hint['landmark']),
+                relation=str(hint.get('relation', 'near')),
+                text=str(hint.get('text', '')),
+            )
+
+    def add_clue(self, landmark: str, relation: str, text: str) -> None:
+        lm_norm = _norm_label(landmark)
+        for c in self.pending_clues:
+            if c['landmark'] == lm_norm and not c['resolved']:
+                return
+        self.pending_clues.append({
+            'landmark': lm_norm,
+            'relation': relation,
+            'text': text,
+            'resolved': False,
+            'received_at': round(time.time(), 2),
+        })
+
+    def get_actionable_clue(self) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
+        """Return first unresolved clue whose referenced landmark is already mapped."""
+        for clue in self.pending_clues:
+            if clue['resolved']:
+                continue
+            lm = self.find_landmark(clue['landmark'])
+            if lm is not None:
+                return clue, lm
+        return None
+
+    def mark_clue_resolved(self, landmark: str) -> None:
+        lm_norm = _norm_label(landmark)
+        for clue in self.pending_clues:
+            if clue['landmark'] == lm_norm:
+                clue['resolved'] = True
+                clue['resolved_at'] = round(time.time(), 2)
+
+    def find_landmark(self, query: str) -> Optional[Dict[str, Any]]:
+        q = _norm_label(query)
+        if q in self.landmarks:
+            return self.landmarks[q]
+        for key, lm in self.landmarks.items():
+            if q in key or key in q:
+                return lm
+        return None
+
+    def record_blocked_route(self, x: float, y: float, reason: str) -> None:
+        for blk in self.blocked_routes:
+            if math.hypot(x - blk['x'], y - blk['y']) <= 1.0:
+                return
+        self.blocked_routes.append({
+            'x': round(float(x), 3),
+            'y': round(float(y), 3),
+            'reason': reason,
+            'timestamp': round(time.time(), 2),
+        })
+
+    def to_dict(self) -> Dict[str, Any]:
+        rescued_count = sum(1 for s in self.survivors if s['status'] == 'rescued')
+        return {
+            'rescue_base': self.rescue_base,
+            'summary': {
+                'total_survivors_detected': len(self.survivors),
+                'total_survivors_rescued': rescued_count,
+                'landmarks_mapped': len(self.landmarks),
+                'blocked_routes_logged': len(self.blocked_routes),
+                'pending_clues_unresolved': sum(1 for c in self.pending_clues if not c['resolved']),
+            },
+            'landmarks': self.landmarks,
+            'survivors': self.survivors,
+            'pending_clues': self.pending_clues,
+            'blocked_routes': self.blocked_routes,
+            'explored_waypoints_count': len(self.explored_waypoints),
+            'explored_waypoints': self.explored_waypoints,
+        }
+
+    def save(self, output_dir: str, filename: str = 'semantic_memory.json') -> str:
+        os.makedirs(output_dir, exist_ok=True)
+        path = os.path.join(output_dir, filename)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(self.to_dict(), f, indent=2)
+        return path

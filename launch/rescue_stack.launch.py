@@ -1,0 +1,141 @@
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    pkg_sparkx = get_package_share_directory('sparkx_rescue')
+    pkg_slam = get_package_share_directory('slam_toolbox')
+    pkg_nav2 = get_package_share_directory('nav2_bringup')
+
+    default_slam_params = os.path.join(pkg_slam, 'config', 'mapper_params_online_async.yaml')
+    default_nav2_params = os.path.join(pkg_nav2, 'params', 'nav2_params.yaml')
+
+    use_sim_time = LaunchConfiguration('use_sim_time', default='true')
+    mock_organizer = LaunchConfiguration('mock_organizer', default='true')
+    nav2_params_file = LaunchConfiguration('nav2_params_file', default=default_nav2_params)
+
+    declare_sim_time = DeclareLaunchArgument('use_sim_time', default_value='true')
+    declare_mock = DeclareLaunchArgument('mock_organizer', default_value='true')
+    declare_nav2_params = DeclareLaunchArgument('nav2_params_file', default_value=default_nav2_params)
+
+    explore_params = os.path.join(pkg_sparkx, 'config', 'explore_params.yaml')
+
+    slam_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(pkg_slam, 'launch', 'online_async_launch.py')
+        ),
+        launch_arguments={
+            'use_sim_time': use_sim_time,
+        }.items(),
+    )
+
+    nav2_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(pkg_nav2, 'launch', 'navigation_launch.py')
+        ),
+        launch_arguments={
+            'use_sim_time': use_sim_time,
+            'params_file': nav2_params_file,
+        }.items(),
+    )
+
+    explore_node = TimerAction(
+        period=11.0,
+        actions=[
+            Node(
+                package='explore_lite',
+                executable='explore',
+                name='explore_node',
+                output='screen',
+                parameters=[explore_params, {'use_sim_time': True}],
+                remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static')],
+            )
+        ],
+    )
+
+    perception_node = TimerAction(
+        period=7.0,
+        actions=[
+            Node(
+                package='sparkx_rescue',
+                executable='perception_node',
+                name='perception_node',
+                output='screen',
+                parameters=[{'use_sim_time': True}],
+            )
+        ],
+    )
+
+    ml_nav_node = TimerAction(
+        period=7.0,
+        actions=[
+            Node(
+                package='sparkx_rescue',
+                executable='ml_navigator_node',
+                name='ml_navigator_node',
+                output='screen',
+                parameters=[{'use_sim_time': True}],
+            )
+        ],
+    )
+
+    mock_org_node = TimerAction(
+        period=3.0,
+        actions=[
+            Node(
+                package='sparkx_rescue',
+                executable='mock_organizer_node',
+                name='mock_organizer_node',
+                output='screen',
+                condition=IfCondition(mock_organizer),
+                parameters=[{'use_sim_time': True}],
+            )
+        ],
+    )
+
+    mission_node = TimerAction(
+        period=13.0,
+        actions=[
+            Node(
+                package='sparkx_rescue',
+                executable='mission_controller',
+                name='mission_controller',
+                output='screen',
+                parameters=[{'use_sim_time': True}],
+            )
+        ],
+    )
+
+    dashboard_node = TimerAction(
+        period=4.0,
+        actions=[
+            Node(
+                package='sparkx_rescue',
+                executable='web_dashboard',
+                name='web_dashboard',
+                output='screen',
+                parameters=[{'use_sim_time': True, 'port': 8080}],
+            )
+        ],
+    )
+
+    return LaunchDescription([
+        declare_sim_time,
+        declare_mock,
+        declare_nav2_params,
+        slam_launch,
+        nav2_launch,
+        explore_node,
+        perception_node,
+        ml_nav_node,
+        mock_org_node,
+        mission_node,
+        dashboard_node,
+    ])

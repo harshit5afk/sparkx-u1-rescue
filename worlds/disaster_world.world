@@ -1,0 +1,256 @@
+<?xml version="1.0" ?>
+<sdf version="1.6">
+  <world name="disaster_world">
+    <include>
+      <uri>model://ground_plane</uri>
+    </include>
+    <include>
+      <uri>model://sun</uri>
+    </include>
+
+    <scene>
+      <ambient>0.55 0.55 0.55 1</ambient>
+      <background>0.7 0.75 0.8 1</background>
+      <shadows>true</shadows>
+    </scene>
+
+    <physics type="ode">
+      <real_time_update_rate>500.0</real_time_update_rate>
+      <max_step_size>0.002</max_step_size>
+      <real_time_factor>1</real_time_factor>
+    </physics>
+
+    <!-- Rescue Base Marker (Green floor pad at -4.2, -4.2) -->
+    <model name="rescue_base_pad">
+      <static>true</static>
+      <pose>-4.2 -4.2 0.005 0 0 0</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry><box><size>1.4 1.4 0.01</size></box></geometry>
+          <material>
+            <ambient>0.1 0.8 0.2 1</ambient>
+            <diffuse>0.1 0.8 0.2 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Outer Perimeter Walls (12m x 12m) -->
+    <model name="wall_north">
+      <static>true</static>
+      <pose>0 6.0 0.7 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>12.2 0.2 1.4</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>12.2 0.2 1.4</size></box></geometry>
+          <material><ambient>0.45 0.45 0.48 1</ambient><diffuse>0.55 0.55 0.58 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="wall_south">
+      <static>true</static>
+      <pose>0 -6.0 0.7 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>12.2 0.2 1.4</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>12.2 0.2 1.4</size></box></geometry>
+          <material><ambient>0.45 0.45 0.48 1</ambient><diffuse>0.55 0.55 0.58 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="wall_west">
+      <static>true</static>
+      <pose>-6.0 0 0.7 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>0.2 12.0 1.4</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.2 12.0 1.4</size></box></geometry>
+          <material><ambient>0.45 0.45 0.48 1</ambient><diffuse>0.55 0.55 0.58 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="wall_east">
+      <static>true</static>
+      <pose>6.0 0 0.7 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>0.2 12.0 1.4</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.2 12.0 1.4</size></box></geometry>
+          <material><ambient>0.45 0.45 0.48 1</ambient><diffuse>0.55 0.55 0.58 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Interior Walls with wide (2.2m) doorways -->
+    <!-- Horizontal divider y=0.5: West [-6.0, -2.7], Middle [-0.5, 2.2], East [4.2, 6.0] -->
+    <model name="wall_h_west">
+      <static>true</static>
+      <pose>-4.35 0.5 0.7 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>3.3 0.2 1.4</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>3.3 0.2 1.4</size></box></geometry>
+          <material><ambient>0.5 0.48 0.45 1</ambient><diffuse>0.6 0.58 0.55 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="wall_h_mid">
+      <static>true</static>
+      <pose>0.85 0.5 0.7 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>2.7 0.2 1.4</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>2.7 0.2 1.4</size></box></geometry>
+          <material><ambient>0.5 0.48 0.45 1</ambient><diffuse>0.6 0.58 0.55 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="wall_h_east">
+      <static>true</static>
+      <pose>5.1 0.5 0.7 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>1.8 0.2 1.4</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>1.8 0.2 1.4</size></box></geometry>
+          <material><ambient>0.5 0.48 0.45 1</ambient><diffuse>0.6 0.58 0.55 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Vertical divider upper x=0.0, y in [2.7, 6.0] -->
+    <model name="wall_v_upper">
+      <static>true</static>
+      <pose>0.0 4.35 0.7 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>0.2 3.3 1.4</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.2 3.3 1.4</size></box></geometry>
+          <material><ambient>0.5 0.48 0.45 1</ambient><diffuse>0.6 0.58 0.55 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Vertical divider lower x=0.5, y in [-3.8, 0.5] -->
+    <model name="wall_v_lower">
+      <static>true</static>
+      <pose>0.5 -1.65 0.7 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>0.2 4.3 1.4</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.2 4.3 1.4</size></box></geometry>
+          <material><ambient>0.5 0.48 0.45 1</ambient><diffuse>0.6 0.58 0.55 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Debris / Rubble Blocks -->
+    <model name="debris_1">
+      <static>true</static>
+      <pose>-2.2 -1.8 0.25 0 0 0.4</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>0.6 0.4 0.5</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.6 0.4 0.5</size></box></geometry>
+          <material><ambient>0.35 0.32 0.30 1</ambient><diffuse>0.42 0.38 0.35 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="debris_2">
+      <static>true</static>
+      <pose>2.3 2.8 0.25 0 0 -0.3</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>0.55 0.55 0.5</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.55 0.55 0.5</size></box></geometry>
+          <material><ambient>0.35 0.32 0.30 1</ambient><diffuse>0.42 0.38 0.35 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Blocked Passage Example (partially fallen beam near North-East wall) -->
+    <model name="debris_blocked_corner">
+      <static>true</static>
+      <pose>2.1 -1.2 0.3 0 0 0.2</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>0.8 0.35 0.6</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.8 0.35 0.6</size></box></geometry>
+          <material><ambient>0.4 0.3 0.25 1</ambient><diffuse>0.5 0.38 0.3 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- LANDMARK 1: Red Tank in Room A (North-West) -->
+    <model name="red_tank">
+      <static>true</static>
+      <pose>-4.3 4.3 0.6 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><cylinder><radius>0.42</radius><length>1.2</length></cylinder></geometry></collision>
+        <visual name="vis"><geometry><cylinder><radius>0.42</radius><length>1.2</length></cylinder></geometry>
+          <material><ambient>0.9 0.05 0.05 1</ambient><diffuse>0.95 0.08 0.08 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- LANDMARK 2: Blue Barrel in Room B (South-East) -->
+    <model name="blue_barrel">
+      <static>true</static>
+      <pose>4.6 -1.3 0.5 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><cylinder><radius>0.36</radius><length>1.0</length></cylinder></geometry></collision>
+        <visual name="vis"><geometry><cylinder><radius>0.36</radius><length>1.0</length></cylinder></geometry>
+          <material><ambient>0.05 0.2 0.9 1</ambient><diffuse>0.08 0.3 0.95 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- LANDMARK 3: Yellow Crate in Room C (North-East) -->
+    <model name="yellow_crate">
+      <static>true</static>
+      <pose>4.4 4.4 0.4 0 0 0</pose>
+      <link name="link">
+        <collision name="col"><geometry><box><size>0.75 0.75 0.8</size></box></geometry></collision>
+        <visual name="vis"><geometry><box><size>0.75 0.75 0.8</size></box></geometry>
+          <material><ambient>0.95 0.82 0.05 1</ambient><diffuse>1.0 0.88 0.1 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- SURVIVOR 1 (South-East Room B, near doorway) - Orange rescue jumpsuit humanoid -->
+    <model name="survivor_1">
+      <static>true</static>
+      <pose>3.6 -4.0 0 0 0 3.14</pose>
+      <link name="body">
+        <collision name="col_torso"><pose>0 0 0.45 0 0 0</pose><geometry><box><size>0.35 0.45 0.9</size></box></geometry></collision>
+        <visual name="leg_l"><pose>0 0.1 0.2 0 0 0</pose><geometry><cylinder><radius>0.09</radius><length>0.4</length></cylinder></geometry>
+          <material><ambient>1.0 0.42 0.0 1</ambient><diffuse>1.0 0.45 0.0 1</diffuse></material>
+        </visual>
+        <visual name="leg_r"><pose>0 -0.1 0.2 0 0 0</pose><geometry><cylinder><radius>0.09</radius><length>0.4</length></cylinder></geometry>
+          <material><ambient>1.0 0.42 0.0 1</ambient><diffuse>1.0 0.45 0.0 1</diffuse></material>
+        </visual>
+        <visual name="torso"><pose>0 0 0.65 0 0 0</pose><geometry><box><size>0.26 0.44 0.52</size></box></geometry>
+          <material><ambient>1.0 0.42 0.0 1</ambient><diffuse>1.0 0.45 0.0 1</diffuse></material>
+        </visual>
+        <visual name="head"><pose>0 0 1.05 0 0 0</pose><geometry><sphere><radius>0.13</radius></sphere></geometry>
+          <material><ambient>0.88 0.72 0.58 1</ambient><diffuse>0.92 0.76 0.62 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- SURVIVOR 2 (North-West Room A, beside Red Tank) -->
+    <model name="survivor_2">
+      <static>true</static>
+      <pose>-2.7 4.2 0 0 0 -1.57</pose>
+      <link name="body">
+        <collision name="col_torso"><pose>0 0 0.45 0 0 0</pose><geometry><box><size>0.35 0.45 0.9</size></box></geometry></collision>
+        <visual name="leg_l"><pose>0 0.1 0.2 0 0 0</pose><geometry><cylinder><radius>0.09</radius><length>0.4</length></cylinder></geometry>
+          <material><ambient>1.0 0.42 0.0 1</ambient><diffuse>1.0 0.45 0.0 1</diffuse></material>
+        </visual>
+        <visual name="leg_r"><pose>0 -0.1 0.2 0 0 0</pose><geometry><cylinder><radius>0.09</radius><length>0.4</length></cylinder></geometry>
+          <material><ambient>1.0 0.42 0.0 1</ambient><diffuse>1.0 0.45 0.0 1</diffuse></material>
+        </visual>
+        <visual name="torso"><pose>0 0 0.65 0 0 0</pose><geometry><box><size>0.26 0.44 0.52</size></box></geometry>
+          <material><ambient>1.0 0.42 0.0 1</ambient><diffuse>1.0 0.45 0.0 1</diffuse></material>
+        </visual>
+        <visual name="head"><pose>0 0 1.05 0 0 0</pose><geometry><sphere><radius>0.13</radius></sphere></geometry>
+          <material><ambient>0.88 0.72 0.58 1</ambient><diffuse>0.92 0.76 0.62 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+  </world>
+</sdf>
