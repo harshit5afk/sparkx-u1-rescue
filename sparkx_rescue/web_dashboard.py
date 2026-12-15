@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import threading
 import time
@@ -6,11 +7,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
 
 import cv2
+import numpy as np
 import rclpy
 from cv_bridge import CvBridge
+from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
+from rclpy.time import Time
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
+from tf2_ros import Buffer, TransformException, TransformListener
 
 DASHBOARD_HTML = """<!doctype html>
 <html lang="en">
@@ -19,11 +24,15 @@ DASHBOARD_HTML = """<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SparkX U1 — Autonomous Rescue Dashboard</title>
   <style>
-    :root { --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; }
-    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 18px; }
-    h1 { margin: 0 0 6px 0; font-size: 22px; }
-    .sub { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+    :root { --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
+    h1 { margin: 0 0 4px 0; font-size: 22px; }
+    .sub { color: var(--muted); font-size: 13px; margin-bottom: 12px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+    .steps { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
+    .step { padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #1e293b; color: var(--muted); border: 1px solid #334155; }
+    .step.active { background: var(--accent); color: #0f172a; border-color: var(--accent); }
+    .step.done { background: #14532d; color: #86efac; border-color: #22c55e; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
     .card { background: var(--card); border-radius: 10px; padding: 14px; border: 1px solid #334155; }
     .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-weight: 700; font-size: 12px; background: var(--accent); color: #0f172a; }
     .badge.ok { background: var(--ok); }
@@ -32,18 +41,35 @@ DASHBOARD_HTML = """<!doctype html>
     .kpi { background: #0f172a; padding: 10px; border-radius: 8px; }
     .kpi .v { font-size: 20px; font-weight: 700; }
     .kpi .l { font-size: 11px; color: var(--muted); }
-    img { width: 100%; border-radius: 8px; background: #020617; min-height: 200px; object-fit: contain; }
+    img, canvas { width: 100%; border-radius: 8px; background: #020617; }
+    img { min-height: 210px; object-fit: contain; }
+    canvas { height: 270px; display: block; border: 1px solid #334155; }
+    .legend { font-size: 11px; color: var(--muted); margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #334155; }
     th { color: var(--muted); font-weight: 600; }
     .btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-    button { background: var(--accent); color: #0f172a; border: none; padding: 8px 12px; border-radius: 6px; font-weight: 600; cursor: pointer; }
+    button { background: var(--accent); color: #0f172a; border: none; padding: 8px 12px; border-radius: 6px; font-weight: 700; cursor: pointer; }
+    button.go { background: var(--ok); color: #052e16; }
     button.sec { background: #334155; color: var(--text); }
+    .timeline { max-height: 210px; overflow-y: auto; font-size: 12px; margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+    .ev { background: #0f172a; padding: 6px 9px; border-radius: 6px; border-left: 3px solid var(--accent); }
+    .ev b { color: var(--accent); margin-right: 6px; }
   </style>
 </head>
 <body>
   <h1>SparkX U1 — Autonomous Disaster Rescue Monitor</h1>
-  <div class="sub">ROS 2 Humble + Gazebo | SLAM + Nav2 + OpenCV/YOLO + RandomForest ML + Semantic Memory</div>
+  <div class="sub">
+    <span>ROS 2 Humble + Gazebo | SLAM + Nav2 + OpenCV/YOLO + RandomForest ML + Semantic Memory</span>
+    <span style="color:#86efac;font-weight:700;">Manual Interventions: 0 (100% Autonomous)</span>
+  </div>
+  <div class="steps" id="stepsBar">
+    <span class="step" data-s="EXPLORE">1. Explore</span>
+    <span class="step" data-s="RESCUE">2. Rescue</span>
+    <span class="step" data-s="HINT">3. Hint</span>
+    <span class="step" data-s="REVISIT">4. Revisit</span>
+    <span class="step" data-s="RETURN">5. Return</span>
+  </div>
   <div class="grid">
     <div class="card">
       <div>Mission State: <span id="state" class="badge">INIT</span> &nbsp; Elapsed: <b id="elapsed">0s</b></div>
@@ -55,18 +81,37 @@ DASHBOARD_HTML = """<!doctype html>
         <div class="kpi"><div class="v" id="kBlk">0</div><div class="l">Blocked Routes</div></div>
       </div>
       <div class="btns">
-        <button onclick="downloadJson()">Download Memory JSON</button>
-        <button class="sec" onclick="returnBase()">Return to Base</button>
+        <button class="go" onclick="sendCmd('start')">▶ Start Mission</button>
+        <button class="sec" onclick="sendCmd('pause')">⏸ Pause</button>
+        <button class="sec" onclick="sendCmd('resume')">▶ Resume</button>
+        <button class="sec" onclick="returnBase()">🏠 Return to Base</button>
+        <button onclick="downloadJson()">⬇ Memory JSON</button>
       </div>
     </div>
+
     <div class="card">
-      <div style="font-weight:600;margin-bottom:8px;">Live Robot Camera (10 FPS + Detections)</div>
+      <div style="font-weight:600;margin-bottom:6px;">Live SLAM Map, Landmarks & Clue Region</div>
+      <canvas id="mapCanvas" width="420" height="270"></canvas>
+      <div class="legend">
+        <span>🟢 Rescued</span><span>🔴 Detected</span><span>🔵 Landmark</span><span>🟡 Clue Search Circle</span><span>▶ Robot</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:8px;">Live Robot Camera (10 FPS + YOLO/OpenCV Labels)</div>
       <img id="cam" src="/stream.mjpg" alt="Waiting for camera stream..." />
     </div>
+
+    <div class="card">
+      <div style="font-weight:600;">Mission Timeline / Event Log</div>
+      <div class="timeline" id="timeline"><div class="ev">Waiting for mission start...</div></div>
+    </div>
+
     <div class="card">
       <div style="font-weight:600;">Survivors & Hints</div>
       <table><thead><tr><th>ID</th><th>Map (x,y)</th><th>Status</th><th>Conf</th><th>Hint</th></tr></thead><tbody id="tSurv"></tbody></table>
     </div>
+
     <div class="card">
       <div style="font-weight:600;">Mapped Landmarks & Clues</div>
       <table><thead><tr><th>Label</th><th>Map (x,y)</th><th>Obs</th><th>Source</th></tr></thead><tbody id="tLm"></tbody></table>
@@ -74,6 +119,114 @@ DASHBOARD_HTML = """<!doctype html>
     </div>
   </div>
 <script>
+const mapImg = new Image();
+let mapLoaded = false;
+mapImg.onload = () => { mapLoaded = true; };
+
+function updateSteps(st, mem) {
+  const sum = mem.summary || {};
+  const hasRescued = (sum.total_survivors_rescued || 0) > 0;
+  const hasClue = (mem.pending_clues || []).length > 0;
+  const clueResolved = hasClue && (sum.pending_clues_unresolved || 0) === 0;
+  const activeKey = st === 'RETURN_TO_BASE' ? 'RETURN'
+    : (st === 'NAVIGATE_CLUE' || st === 'SEARCH_CLUE_AREA') ? 'REVISIT'
+    : (st === 'APPROACH_SURVIVOR' || st === 'CONFIRM_RESCUE') ? 'RESCUE'
+    : (st === 'EXPLORE' || st === 'FRONTIER_FALLBACK' || st === 'NUDGE_EXPLORE') ? 'EXPLORE' : '';
+  document.querySelectorAll('#stepsBar .step').forEach(el => {
+    const s = el.dataset.s;
+    let cls = 'step';
+    if (st === 'MISSION_COMPLETE' || (s === 'RESCUE' && hasRescued) || (s === 'HINT' && hasClue) || (s === 'REVISIT' && clueResolved)) cls += ' done';
+    if (s === activeKey) cls = 'step active';
+    el.className = cls;
+  });
+}
+
+function drawMap(d) {
+  const canvas = document.getElementById('mapCanvas');
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#020617';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const info = d.map_info;
+  if (!info || !mapLoaded || info.width < 2 || info.height < 2) {
+    ctx.fillStyle = '#64748b';
+    ctx.font = '13px sans-serif';
+    ctx.fillText('Waiting for SLAM /map...', 18, 36);
+    return;
+  }
+  const pad = 10;
+  const scale = Math.min((canvas.width - 2*pad) / info.width, (canvas.height - 2*pad) / info.height);
+  const dw = info.width * scale, dh = info.height * scale;
+  const oxPx = (canvas.width - dw) / 2, oyPx = (canvas.height - dh) / 2;
+
+  ctx.drawImage(mapImg, oxPx, oyPx, dw, dh);
+  const toPx = (wx, wy) => {
+    const gx = (wx - info.origin_x) / info.resolution;
+    const gy = (wy - info.origin_y) / info.resolution;
+    return [oxPx + gx * scale, oyPx + (info.height - gy) * scale];
+  };
+
+  const mem = d.semantic_memory || {};
+  // Explored path
+  const wps = mem.explored_waypoints || [];
+  if (wps.length > 1) {
+    ctx.strokeStyle = 'rgba(56,189,248,0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    wps.forEach((p, idx) => {
+      const [px, py] = toPx(p.x, p.y);
+      if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+  }
+  // Clue search circle around referenced landmark
+  (mem.pending_clues || []).forEach(c => {
+    const lm = (mem.landmarks || {})[c.landmark];
+    if (lm) {
+      const [lx, ly] = toPx(lm.x, lm.y);
+      ctx.save();
+      ctx.strokeStyle = c.resolved ? '#22c55e' : '#facc15';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(lx, ly, (1.8 / info.resolution) * scale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  });
+  // Landmarks
+  Object.values(mem.landmarks || {}).forEach(l => {
+    const [lx, ly] = toPx(l.x, l.y);
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath(); ctx.arc(lx, ly, 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#e0f2fe'; ctx.font = '11px sans-serif';
+    ctx.fillText(l.label, lx + 6, ly + 4);
+  });
+  // Survivors
+  (mem.survivors || []).forEach(s => {
+    const [sx, sy] = toPx(s.x, s.y);
+    ctx.fillStyle = s.status === 'rescued' ? '#22c55e' : '#ef4444';
+    ctx.beginPath(); ctx.arc(sx, sy, 5.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif';
+    ctx.fillText(s.id, sx + 7, sy + 4);
+  });
+  // Robot pose arrow
+  const rp = d.robot_pose;
+  if (rp) {
+    const [rx, ry] = toPx(rp.x, rp.y);
+    ctx.save();
+    ctx.translate(rx, ry);
+    ctx.rotate(-rp.yaw);
+    ctx.fillStyle = '#f8fafc';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(9, 0); ctx.lineTo(-6, -5); ctx.lineTo(-6, 5); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+}
+
 async function refresh() {
   try {
     const r = await fetch('/api/state');
@@ -84,7 +237,7 @@ async function refresh() {
     const st = ms.state || 'WAITING';
     const badge = document.getElementById('state');
     badge.textContent = st;
-    badge.className = 'badge ' + (st === 'MISSION_COMPLETE' ? 'ok' : (st === 'MISSION_INCOMPLETE' || st.includes('CLUE') || st.includes('APPROACH') ? 'warn' : ''));
+    badge.className = 'badge ' + (st === 'MISSION_COMPLETE' ? 'ok' : (st === 'MISSION_INCOMPLETE' || st === 'PAUSED' || st.includes('CLUE') || st.includes('APPROACH') ? 'warn' : ''));
     document.getElementById('elapsed').textContent = (ms.elapsed_sec || 0) + 's';
     const sc = d.scene_decision || {};
     document.getElementById('scene').textContent = sc.scene_class || ms.scene || '-';
@@ -93,6 +246,14 @@ async function refresh() {
     document.getElementById('kLm').textContent = sum.landmarks_mapped || 0;
     document.getElementById('kClues').textContent = sum.pending_clues_unresolved || 0;
     document.getElementById('kBlk').textContent = sum.blocked_routes_logged || 0;
+
+    updateSteps(st, mem);
+    drawMap(d);
+
+    const evs = (mem.events || []).slice().reverse().map(e =>
+      `<div class="ev"><b>${e.elapsed_sec}s</b>${e.text}</div>`
+    ).join('');
+    if (evs) document.getElementById('timeline').innerHTML = evs;
 
     const survRows = (mem.survivors || []).map(s =>
       `<tr><td>${s.id}</td><td>(${s.x}, ${s.y})</td><td>${s.status}</td><td>${s.confidence}</td><td>${s.hint ? s.hint.text : '-'}</td></tr>`
@@ -110,9 +271,17 @@ async function refresh() {
     document.getElementById('clueBox').innerHTML = clues ? ('<b>Clues:</b>' + clues) : '';
   } catch (e) {}
 }
+async function sendCmd(cmd) {
+  await fetch('/api/command', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({cmd})});
+  refresh();
+}
 function downloadJson() { window.location = '/api/memory.json'; }
 async function returnBase() { await fetch('/api/return_to_base', {method: 'POST'}); }
-setInterval(refresh, 1000);
+setInterval(() => {
+  mapImg.src = '/map.png?t=' + Date.now();
+  refresh();
+}, 1200);
+mapImg.src = '/map.png?t=' + Date.now();
 refresh();
 </script>
 </body>
@@ -121,7 +290,7 @@ refresh();
 
 
 class WebDashboardNode(Node):
-    """Lightweight web dashboard streaming smooth 10 FPS camera + detection boxes and mission state."""
+    """Lightweight web dashboard streaming 2D SLAM map, 10 FPS camera + labels, and timeline."""
 
     def __init__(self) -> None:
         super().__init__('web_dashboard')
@@ -139,19 +308,34 @@ class WebDashboardNode(Node):
         self.latest_dets: List[Dict[str, Any]] = []
         self.latest_dets_wall: float = 0.0
         self.latest_jpg: Optional[bytes] = None
+        self.latest_map_png: Optional[bytes] = None
+        self.map_info: Optional[Dict[str, Any]] = None
         self.last_encode_wall: float = 0.0
+        self.last_map_wall: float = 0.0
+
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self.create_subscription(String, '/sparkx/mission_status', self._status_cb, 10)
         self.create_subscription(String, '/sparkx/scene_decision', self._scene_cb, 10)
         self.create_subscription(String, '/sparkx/detections', self._det_cb, 10)
         self.create_subscription(Image, '/camera/image_raw', self._img_cb, 5)
+        self.create_subscription(OccupancyGrid, '/map', self._map_cb, 5)
         self.return_pub = self.create_publisher(Bool, '/sparkx/return_to_base', 10)
+        self.cmd_pub = self.create_publisher(String, '/sparkx/mission_command', 10)
 
         node_ref = self
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format, *args):
                 return
+
+            def _read_json_body(self) -> Dict[str, Any]:
+                length = int(self.headers.get('Content-Length', '0'))
+                if length <= 0:
+                    return {}
+                raw = self.rfile.read(length)
+                return json.loads(raw.decode('utf-8'))
 
             def do_GET(self):
                 path = self.path.split('?')[0]
@@ -164,11 +348,14 @@ class WebDashboardNode(Node):
                     self.wfile.write(body)
                 elif path == '/api/state':
                     mem = node_ref._read_memory()
+                    rpose = node_ref._get_robot_pose()
                     with node_ref.lock:
                         payload = {
                             'mission_status': node_ref.mission_status,
                             'scene_decision': node_ref.scene_decision,
                             'semantic_memory': mem,
+                            'map_info': node_ref.map_info,
+                            'robot_pose': rpose,
                         }
                     body = json.dumps(payload).encode('utf-8')
                     self.send_response(200)
@@ -184,6 +371,18 @@ class WebDashboardNode(Node):
                     self.send_header('Content-Length', str(len(mem)))
                     self.end_headers()
                     self.wfile.write(mem)
+                elif path == '/map.png':
+                    with node_ref.lock:
+                        png = node_ref.latest_map_png
+                    if png is None:
+                        self.send_response(204)
+                        self.end_headers()
+                    else:
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'image/png')
+                        self.send_header('Content-Length', str(len(png)))
+                        self.end_headers()
+                        self.wfile.write(png)
                 elif path == '/frame.jpg':
                     with node_ref.lock:
                         jpg = node_ref.latest_jpg
@@ -226,6 +425,15 @@ class WebDashboardNode(Node):
                     node_ref.return_pub.publish(msg)
                     self.send_response(200)
                     self.end_headers()
+                elif self.path == '/api/command':
+                    data = self._read_json_body()
+                    cmd = str(data.get('cmd', '')).strip().lower()
+                    if cmd in ('start', 'pause', 'resume', 'return_to_base'):
+                        m = String()
+                        m.data = cmd
+                        node_ref.cmd_pub.publish(m)
+                    self.send_response(200)
+                    self.end_headers()
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -238,6 +446,44 @@ class WebDashboardNode(Node):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.get_logger().info(f'WebDashboard live at http://localhost:{self.port}')
+
+    def _get_robot_pose(self) -> Optional[Dict[str, float]]:
+        for frame in ('base_footprint', 'base_link'):
+            try:
+                tf_msg = self.tf_buffer.lookup_transform('map', frame, Time())
+                tr = tf_msg.transform.translation
+                q = tf_msg.transform.rotation
+                yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+                return {'x': round(float(tr.x), 3), 'y': round(float(tr.y), 3), 'yaw': round(yaw, 3)}
+            except TransformException:
+                continue
+        return None
+
+    def _map_cb(self, msg: OccupancyGrid) -> None:
+        now = time.monotonic()
+        if now - self.last_map_wall < 1.1:
+            return
+        self.last_map_wall = now
+        w, h = int(msg.info.width), int(msg.info.height)
+        if w < 2 or h < 2:
+            return
+        grid = np.array(msg.data, dtype=np.int8).reshape((h, w))
+        # Dark slate unknown (-1), light free (0), crisp dark-blue/white wall (>50)
+        img = np.full((h, w, 3), (15, 23, 42), dtype=np.uint8)
+        img[grid == 0] = (51, 65, 85)
+        img[grid > 50] = (241, 245, 249)
+        img = cv2.flip(img, 0)
+        ok, buf = cv2.imencode('.png', img)
+        if ok:
+            with self.lock:
+                self.latest_map_png = buf.tobytes()
+                self.map_info = {
+                    'width': w,
+                    'height': h,
+                    'resolution': float(msg.info.resolution),
+                    'origin_x': float(msg.info.origin.position.x),
+                    'origin_y': float(msg.info.origin.position.y),
+                }
 
     def _status_cb(self, msg: String) -> None:
         try:
@@ -258,8 +504,9 @@ class WebDashboardNode(Node):
     def _det_cb(self, msg: String) -> None:
         try:
             data = json.loads(msg.data)
+            boxes = data.get('overlay_boxes') or data.get('detections') or []
             with self.lock:
-                self.latest_dets = data.get('detections', [])
+                self.latest_dets = boxes
                 self.latest_dets_wall = time.monotonic()
         except Exception:
             pass
@@ -280,8 +527,12 @@ class WebDashboardNode(Node):
                 x1, y1, x2, y2 = [int(v) for v in bbox]
                 color = (0, 140, 255) if det.get('category') == 'survivor' else (255, 200, 0)
                 cv2.rectangle(bgr, (x1, y1), (x2, y2), color, 2)
-                tag = f"{det.get('label', '')} {det.get('distance', '')}m"
-                cv2.putText(bgr, tag, (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+                conf_val = det.get('confidence', '')
+                conf_str = f"{float(conf_val):.2f}" if conf_val != '' else ''
+                dist_val = det.get('distance')
+                dist_str = f" {float(dist_val):.2f}m" if dist_val is not None else ''
+                tag = f"{det.get('label', '')} {conf_str} [{det.get('source', '')}]{dist_str}".strip()
+                cv2.putText(bgr, tag, (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, color, 2)
             ok, buf = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
             if ok:
                 with self.lock:

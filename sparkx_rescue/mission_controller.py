@@ -38,6 +38,7 @@ class MissionController(Node):
         self.declare_parameter('mission_timeout_sec', 720.0)
         self.declare_parameter('min_explore_sec', 60.0)
         self.declare_parameter('explore_stagnant_sec', 90.0)
+        self.declare_parameter('auto_start', False)
 
         self.output_dir = os.path.expanduser(
             self.get_parameter('output_dir').get_parameter_value().string_value
@@ -47,6 +48,7 @@ class MissionController(Node):
         self.mission_timeout = self.get_parameter('mission_timeout_sec').get_parameter_value().double_value
         self.min_explore_sec = self.get_parameter('min_explore_sec').get_parameter_value().double_value
         self.explore_stagnant_sec = self.get_parameter('explore_stagnant_sec').get_parameter_value().double_value
+        self.auto_start = self.get_parameter('auto_start').get_parameter_value().bool_value
 
         self.memory = SemanticMemory()
         self.rescue_iface = RescueInterfaceAdapter(self)
@@ -64,8 +66,10 @@ class MissionController(Node):
         self.create_subscription(ExploreStatus, '/explore/status', self._explore_status_cb, 10)
         self.create_subscription(OccupancyGrid, '/map', self._map_cb, 10)
         self.create_subscription(Bool, '/sparkx/return_to_base', self._force_return_cb, 10)
+        self.create_subscription(String, '/sparkx/mission_command', self._command_cb, 10)
 
         self.state: str = 'INIT'
+        self.mission_started: bool = self.auto_start
         self.start_wall: float = time.monotonic()
         self.completed_elapsed_sec: Optional[float] = None
         self.state_entered_wall: float = time.monotonic()
@@ -95,13 +99,28 @@ class MissionController(Node):
         self.create_timer(0.5, self._loop)
         self.get_logger().info('MissionController initialized. Waiting for TF & Nav2...')
 
+    def _elapsed(self) -> float:
+        if not self.mission_started and self.state in ('INIT', 'READY'):
+            return 0.0
+        if self.completed_elapsed_sec is not None:
+            return self.completed_elapsed_sec
+        return round(time.monotonic() - self.start_wall, 1)
+
+    def _log_event(self, text: str) -> None:
+        self.memory.log_event(text, self._elapsed())
+
     def _set_state(self, new_state: str) -> None:
         if self.state != new_state:
             self.get_logger().info(f'STATE: {self.state} -> {new_state}')
             self.state = new_state
             self.state_entered_wall = time.monotonic()
-            if new_state in ('MISSION_COMPLETE', 'MISSION_INCOMPLETE') and self.completed_elapsed_sec is None:
+            if new_state == 'EXPLORE' and self.mission_started and not self.memory.events:
+                self._log_event('Mission started — autonomous exploration active')
+            elif new_state == 'RETURN_TO_BASE':
+                self._log_event('Returning to Rescue Base')
+            elif new_state in ('MISSION_COMPLETE', 'MISSION_INCOMPLETE') and self.completed_elapsed_sec is None:
                 self.completed_elapsed_sec = round(time.monotonic() - self.start_wall, 1)
+                self._log_event(f'Mission finished ({new_state})')
 
     def _get_robot_pose(self) -> Optional[Tuple[float, float, float]]:
         for base_frame in ('base_footprint', 'base_link'):
@@ -141,13 +160,17 @@ class MissionController(Node):
                 sid, is_new = self.memory.record_survivor(float(mx), float(my), conf, source)
                 if is_new:
                     self.get_logger().info(f'New survivor detected: {sid} at ({mx:.2f}, {my:.2f}) via {source}')
+                    self._log_event(f'Detected {sid} at ({mx:.2f}, {my:.2f}) via {source} (conf {conf:.2f})')
             else:
                 if source == 'yolo' and any(
                     math.hypot(float(mx) - s['x'], float(my) - s['y']) <= 1.2
                     for s in self.memory.survivors
                 ):
                     continue
-                self.memory.record_landmark(label, float(mx), float(my), conf, source)
+                prev = label in self.memory.landmarks
+                lm_key = self.memory.record_landmark(label, float(mx), float(my), conf, source)
+                if not prev:
+                    self._log_event(f'Mapped landmark {lm_key} at ({mx:.2f}, {my:.2f}) via {source}')
 
     def _scene_cb(self, msg: String) -> None:
         try:
@@ -161,7 +184,10 @@ class MissionController(Node):
             elif now - self.blocked_since_wall >= 2.5:
                 pose = self._get_robot_pose()
                 if pose is not None:
+                    before = len(self.memory.blocked_routes)
                     self.memory.record_blocked_route(pose[0], pose[1], 'ml_blocked_passage')
+                    if len(self.memory.blocked_routes) > before:
+                        self._log_event(f'Blocked passage detected near ({pose[0]:.2f}, {pose[1]:.2f}) — replanning')
         else:
             self.blocked_since_wall = None
 
@@ -215,6 +241,38 @@ class MissionController(Node):
 
     def _force_return_cb(self, msg: Bool) -> None:
         if msg.data:
+            self.force_return = True
+
+    def _command_cb(self, msg: String) -> None:
+        cmd = msg.data.strip().lower()
+        now = time.monotonic()
+        if cmd == 'start':
+            if self.state in ('INIT', 'READY', 'PAUSED'):
+                if not self.mission_started:
+                    self.start_wall = now
+                    self.mission_started = True
+                self.completed_elapsed_sec = None
+                self.final_saved = False
+                self._stop_robot()
+                self.last_motion_wall = now
+                self._set_explore(True)
+                self._set_state('EXPLORE')
+        elif cmd == 'pause':
+            if self.state not in ('INIT', 'READY', 'MISSION_COMPLETE', 'MISSION_INCOMPLETE'):
+                self._set_explore(False)
+                self._cancel_nav_goal()
+                self._stop_robot()
+                self._set_state('PAUSED')
+        elif cmd == 'resume':
+            if self.state in ('PAUSED', 'READY'):
+                if not self.mission_started:
+                    self.start_wall = now
+                    self.mission_started = True
+                self._stop_robot()
+                self.last_motion_wall = now
+                self._set_explore(True)
+                self._set_state('EXPLORE')
+        elif cmd == 'return_to_base':
             self.force_return = True
 
     def _compute_approach_pose(
@@ -298,11 +356,12 @@ class MissionController(Node):
             self.get_logger().warn(f'Could not save final map automatically: {exc}')
 
     def _publish_status(self) -> None:
-        elapsed = (
-            self.completed_elapsed_sec
-            if self.completed_elapsed_sec is not None
-            else round(time.monotonic() - self.start_wall, 1)
-        )
+        if not self.mission_started and self.state in ('INIT', 'READY'):
+            elapsed = 0.0
+        elif self.completed_elapsed_sec is not None:
+            elapsed = self.completed_elapsed_sec
+        else:
+            elapsed = round(time.monotonic() - self.start_wall, 1)
         msg = String()
         msg.data = json.dumps({
             'state': self.state,
@@ -340,10 +399,27 @@ class MissionController(Node):
         self._publish_status()
 
         if self.state == 'INIT':
+            self._set_explore(False)
             if pose is not None and self.nav_client.wait_for_server(timeout_sec=0.1):
-                self._set_explore(True)
-                self.last_motion_wall = now
-                self._set_state('EXPLORE')
+                if self.mission_started:
+                    self.start_wall = now
+                    self.last_motion_wall = now
+                    self._set_explore(True)
+                    self._set_state('EXPLORE')
+                else:
+                    self.start_wall = now
+                    self._set_state('READY')
+            return
+
+        if self.state == 'READY':
+            self._set_explore(False)
+            self.start_wall = now
+            self.last_motion_wall = now
+            return
+
+        if self.state == 'PAUSED':
+            self._set_explore(False)
+            self._stop_robot()
             return
 
         if self.state in ('MISSION_COMPLETE', 'MISSION_INCOMPLETE'):
@@ -352,7 +428,7 @@ class MissionController(Node):
             return
 
         # Global timeout / forced return check (grant +60s grace if actively rescuing)
-        timed_out = (now - self.start_wall >= self.mission_timeout) and (
+        timed_out = self.mission_started and (now - self.start_wall >= self.mission_timeout) and (
             self.state not in ('APPROACH_SURVIVOR', 'CONFIRM_RESCUE')
             or (now - self.start_wall >= self.mission_timeout + 60.0)
         )
@@ -577,6 +653,9 @@ class MissionController(Node):
                 if resp.get('confirmed'):
                     hint = resp.get('hint')
                     self.memory.mark_survivor_rescued(self.active_survivor['id'], hint)
+                    self._log_event(f"Rescue confirmed for {self.active_survivor['id']}")
+                    if hint and hint.get('landmark'):
+                        self._log_event(f"Hint received: {hint.get('text', hint.get('landmark'))}")
                     self.memory.save(self.output_dir, 'semantic_memory.json')
                     self.get_logger().info(f"Rescue confirmed for {self.active_survivor['id']}! Hint={hint}")
                     self.active_survivor = None
@@ -585,6 +664,7 @@ class MissionController(Node):
                         self.active_clue = clue_match
                         self.approach_angle_idx = 0
                         self.nav_in_flight = False
+                        self._log_event(f"Navigating to hint landmark: {clue_match[0]['landmark']}")
                         self._set_state('NAVIGATE_CLUE')
                     else:
                         self._set_explore(True)

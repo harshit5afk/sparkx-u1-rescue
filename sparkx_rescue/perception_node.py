@@ -321,15 +321,19 @@ class PerceptionNode(Node):
         projected: List[Dict] = []
         annotated = proc.copy()
 
+        overlay_boxes: List[Dict] = []
         for det in raw_dets:
             proj = self._project_to_map(det, w)
             x1, y1, x2, y2 = det['bbox']
             color = (0, 140, 255) if det['category'] == 'survivor' else (255, 200, 0)
             cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
-            tag = f"{det['label']} [{det['source']}]"
+            tag = f"{det['label']} {det['confidence']:.2f} [{det['source']}]"
+            box_entry = dict(det)
             if proj is not None:
                 tag += f" {proj['distance']:.2f}m"
+                box_entry['distance'] = proj['distance']
                 projected.append(proj)
+            overlay_boxes.append(box_entry)
             cv2.putText(
                 annotated,
                 tag,
@@ -343,6 +347,7 @@ class PerceptionNode(Node):
         payload = {
             'timestamp': time.time(),
             'detections': projected,
+            'overlay_boxes': overlay_boxes,
         }
         out_msg = String()
         out_msg.data = json.dumps(payload)

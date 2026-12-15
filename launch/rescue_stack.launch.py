@@ -7,6 +7,7 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -19,10 +20,12 @@ def generate_launch_description():
 
     use_sim_time = LaunchConfiguration('use_sim_time', default='true')
     mock_organizer = LaunchConfiguration('mock_organizer', default='true')
+    auto_start = LaunchConfiguration('auto_start', default='false')
     nav2_params_file = LaunchConfiguration('nav2_params_file', default=default_nav2_params)
 
     declare_sim_time = DeclareLaunchArgument('use_sim_time', default_value='true')
     declare_mock = DeclareLaunchArgument('mock_organizer', default_value='true')
+    declare_auto_start = DeclareLaunchArgument('auto_start', default_value='false')
     declare_nav2_params = DeclareLaunchArgument('nav2_params_file', default_value=default_nav2_params)
 
     explore_params = os.path.join(pkg_sparkx, 'config', 'explore_params.yaml')
@@ -101,14 +104,17 @@ def generate_launch_description():
     )
 
     mission_node = TimerAction(
-        period=13.0,
+        period=9.0,
         actions=[
             Node(
                 package='sparkx_rescue',
                 executable='mission_controller',
                 name='mission_controller',
                 output='screen',
-                parameters=[{'use_sim_time': True}],
+                parameters=[{
+                    'use_sim_time': True,
+                    'auto_start': ParameterValue(auto_start, value_type=bool),
+                }],
             )
         ],
     )
@@ -129,6 +135,7 @@ def generate_launch_description():
     return LaunchDescription([
         declare_sim_time,
         declare_mock,
+        declare_auto_start,
         declare_nav2_params,
         slam_launch,
         nav2_launch,

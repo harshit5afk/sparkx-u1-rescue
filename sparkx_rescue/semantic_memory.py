@@ -21,7 +21,18 @@ class SemanticMemory:
         self.explored_waypoints: List[Dict[str, float]] = []
         self.blocked_routes: List[Dict[str, Any]] = []
         self.pending_clues: List[Dict[str, Any]] = []
+        self.events: List[Dict[str, Any]] = []
         self._next_survivor_id: int = 1
+
+    def log_event(self, text: str, elapsed_sec: float) -> None:
+        if self.events and self.events[-1]['text'] == text:
+            return
+        self.events.append({
+            'elapsed_sec': round(float(elapsed_sec), 1),
+            'text': text,
+        })
+        if len(self.events) > 80:
+            self.events = self.events[-80:]
 
     def set_rescue_base(self, x: float, y: float) -> None:
         if self.rescue_base is None:
@@ -190,6 +201,7 @@ class SemanticMemory:
             'survivors': self.survivors,
             'pending_clues': self.pending_clues,
             'blocked_routes': self.blocked_routes,
+            'events': self.events,
             'explored_waypoints_count': len(self.explored_waypoints),
             'explored_waypoints': self.explored_waypoints,
         }
