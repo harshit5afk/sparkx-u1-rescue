@@ -223,17 +223,25 @@ class MissionController(Node):
         best_pt: Optional[Tuple[float, float]] = None
         for idx in range(1, num_labels):
             area = int(stats[idx, cv2.CC_STAT_AREA])
-            if area < 6:
+            if area < 12:
                 continue
             cx_px, cy_px = float(centroids[idx][0]), float(centroids[idx][1])
             wx = ox + (cx_px + 0.5) * res
             wy = oy + (cy_px + 0.5) * res
             dist = math.hypot(wx - rx, wy - ry)
-            if dist < 1.2:
+            if dist < 1.3:
                 continue
-            if any(math.hypot(wx - fx, wy - fy) < 1.2 for fx, fy in self.failed_frontiers):
+            if any(math.hypot(wx - fx, wy - fy) < 1.4 for fx, fy in self.failed_frontiers):
                 continue
-            score = math.sqrt(area) / max(dist, 1.5)
+            if self.memory.explored_waypoints:
+                min_visited = min(
+                    math.hypot(wx - w['x'], wy - w['y']) for w in self.memory.explored_waypoints
+                )
+            else:
+                min_visited = 2.0
+            if min_visited < 0.9:
+                continue
+            score = (math.sqrt(area) * min(min_visited, 3.0)) / max(dist, 1.5)
             if score > best_score:
                 best_score = score
                 best_pt = (wx, wy)

@@ -121,7 +121,14 @@ DASHBOARD_HTML = """<!doctype html>
 <script>
 const mapImg = new Image();
 let mapLoaded = false;
-mapImg.onload = () => { mapLoaded = true; };
+function loadMapImage() {
+  const next = new Image();
+  next.onload = () => {
+    mapImg.src = next.src;
+    mapLoaded = true;
+  };
+  next.src = '/map.png?t=' + Date.now();
+}
 
 function updateSteps(st, mem) {
   const sum = mem.summary || {};
@@ -278,10 +285,10 @@ async function sendCmd(cmd) {
 function downloadJson() { window.location = '/api/memory.json'; }
 async function returnBase() { await fetch('/api/return_to_base', {method: 'POST'}); }
 setInterval(() => {
-  mapImg.src = '/map.png?t=' + Date.now();
+  loadMapImage();
   refresh();
 }, 1200);
-mapImg.src = '/map.png?t=' + Date.now();
+loadMapImage();
 refresh();
 </script>
 </body>
@@ -468,10 +475,10 @@ class WebDashboardNode(Node):
         if w < 2 or h < 2:
             return
         grid = np.array(msg.data, dtype=np.int8).reshape((h, w))
-        # Dark slate unknown (-1), light free (0), crisp dark-blue/white wall (>50)
-        img = np.full((h, w, 3), (15, 23, 42), dtype=np.uint8)
-        img[grid == 0] = (51, 65, 85)
-        img[grid > 50] = (241, 245, 249)
+        # BGR colors: dark slate unknown (-1), slate-blue free (0), crisp light wall (>50)
+        img = np.full((h, w, 3), (42, 23, 15), dtype=np.uint8)
+        img[grid == 0] = (95, 72, 55)
+        img[grid > 50] = (249, 245, 241)
         img = cv2.flip(img, 0)
         ok, buf = cv2.imencode('.png', img)
         if ok:

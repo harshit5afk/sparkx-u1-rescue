@@ -200,7 +200,7 @@ class PerceptionNode(Node):
             mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
             contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            req_area = max(950, int(0.0032 * h * w)) if category == 'survivor' else min_area
+            req_area = max(1800, int(0.006 * h * w)) if category == 'survivor' else min_area
             for cnt in contours:
                 area = cv2.contourArea(cnt)
                 if area < req_area:
