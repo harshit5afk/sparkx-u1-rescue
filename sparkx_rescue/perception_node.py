@@ -244,7 +244,7 @@ class PerceptionNode(Node):
             if raw_name in ('person', 'survivor'):
                 label = 'survivor'
                 category = 'survivor'
-            elif raw_name in allowed_landmarks and conf >= 0.65:
+            elif raw_name in allowed_landmarks and conf >= 0.78:
                 label = raw_name.replace(' ', '_')
                 category = 'landmark'
             else:

@@ -96,11 +96,7 @@ class SensorFusionEngine:
             contrib: List[str] = []
             for mod, info in h['modalities'].items():
                 mod_age = max(0.0, ts - float(info['last_seen']))
-                decay = (
-                    math.exp(-mod_age / 30.0)
-                    if not h['verified_sticky']
-                    else max(0.5, math.exp(-mod_age / 60.0))
-                )
+                decay = 1.0 if h['verified_sticky'] else math.exp(-mod_age / 30.0)
                 w = PRIMARY_WEIGHTS.get(mod, 0.2) * float(info['confidence']) * decay
                 w = max(0.0, min(0.95, w))
                 miss_prob *= (1.0 - w)

@@ -23,6 +23,14 @@ class TestSparkXCoreLogic(unittest.TestCase):
         self.assertEqual(mem.survivors[0]['verification'], 'verified')
         self.assertIsNotNone(mem.get_next_unrescued_survivor())
 
+        # Transient 1-obs doorway candidate + 1-obs YOLO hallucination get pruned after 12s
+        mem.record_survivor(0.8, 3.5, 0.74, 'opencv')
+        mem.record_landmark('chair', 3.4, -2.8, 0.66, 'yolo')
+        self.assertEqual(mem.to_dict()['summary']['total_survivors_detected'], 1)
+        removed = mem.prune_stale_candidates(12.0, now_ts=mem.survivors[-1]['first_seen'] + 15.0)
+        self.assertEqual(removed, 1)
+        self.assertNotIn('chair', mem.landmarks)
+
     def test_clue_resolution_and_disk_restore(self) -> None:
         mem = SemanticMemory()
         mem.set_rescue_base(-4.2, -4.2)

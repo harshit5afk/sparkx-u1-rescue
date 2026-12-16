@@ -245,7 +245,7 @@ class MissionController(Node):
             y0, y1 = max(0, iy - win), min(m.info.height, iy + win)
             x0, x1 = max(0, ix - win), min(m.info.width, ix + win)
             unk_gain = int(np.count_nonzero(unknown[y0:y1, x0:x1]))
-            if unk_gain < 80:
+            if unk_gain < 130:
                 continue
             wx = ox + (cx_px + 0.5) * res
             wy = oy + (cy_px + 0.5) * res
@@ -420,6 +420,7 @@ class MissionController(Node):
         self.status_pub.publish(msg)
 
     def _finish_mission(self) -> None:
+        self.memory.prune_stale_candidates(0.0)
         summary = self.memory.to_dict()['summary']
         all_done = (
             summary['total_survivors_rescued'] >= summary['total_survivors_detected']
@@ -442,6 +443,7 @@ class MissionController(Node):
 
         if now - self.last_save_wall >= 5.0:
             self.last_save_wall = now
+            self.memory.prune_stale_candidates(12.0)
             self.memory.save(self.output_dir, 'semantic_memory.json')
 
         self._publish_status()
@@ -545,13 +547,21 @@ class MissionController(Node):
                 self._set_state('NUDGE_EXPLORE')
                 return
 
-            # 5. Finish exploration only when no reachable safe frontiers remain
+            # 5. Finish exploration when no reachable safe frontiers remain or all clues resolved & map covered
+            clues_all_done = (
+                len(self.memory.pending_clues) > 0
+                and all(c.get('resolved') for c in self.memory.pending_clues)
+                and len(self.memory.explored_waypoints) >= 28
+                and (now - self.state_entered_wall >= 15.0)
+                and pose is not None
+                and self._find_safe_frontier(pose[0], pose[1]) is None
+            )
             stagnant_done = (
                 (now - self.start_wall >= self.min_explore_sec)
                 and (now - self.last_motion_wall >= self.explore_stagnant_sec)
             )
             enough_explored = len(self.memory.explored_waypoints) >= 6 or (now - self.start_wall >= self.min_explore_sec)
-            if (explore_done and enough_explored) or stagnant_done:
+            if (explore_done and enough_explored) or stagnant_done or clues_all_done:
                 self._set_explore(False)
                 self._set_state('RETURN_TO_BASE')
             return

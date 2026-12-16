@@ -135,6 +135,27 @@ class SemanticMemory:
                     surv['cooldown_until'] = time.time() + 30.0
                 break
 
+    def prune_stale_candidates(self, max_age_sec: float = 12.0, now_ts: Optional[float] = None) -> int:
+        """Drop transient 1-observation doorway/hallucination candidates not re-observed within max_age_sec."""
+        now = time.time() if now_ts is None else float(now_ts)
+        before = len(self.survivors)
+        self.survivors = [
+            s for s in self.survivors
+            if s.get('status') == 'rescued'
+            or s.get('verification') == 'verified'
+            or s.get('observations', 1) >= 2
+            or (now - float(s.get('first_seen', now))) <= max_age_sec
+        ]
+        stale_lms = [
+            k for k, lm in self.landmarks.items()
+            if lm.get('source') == 'yolo'
+            and lm.get('observations', 1) < 2
+            and (now - float(lm.get('first_seen', now))) > max_age_sec
+        ]
+        for k in stale_lms:
+            self.landmarks.pop(k, None)
+        return before - len(self.survivors)
+
     def mark_survivor_rescued(self, survivor_id: str, hint: Optional[Dict[str, Any]]) -> None:
         for surv in self.survivors:
             if surv['id'] == survivor_id:
@@ -202,11 +223,16 @@ class SemanticMemory:
 
     def to_dict(self) -> Dict[str, Any]:
         rescued_count = sum(1 for s in self.survivors if s['status'] == 'rescued')
+        verified_detected = sum(
+            1 for s in self.survivors
+            if s['status'] == 'rescued' or s.get('verification') == 'verified' or s.get('observations', 1) >= 2
+        )
         return {
             'rescue_base': self.rescue_base,
             'summary': {
-                'total_survivors_detected': len(self.survivors),
+                'total_survivors_detected': verified_detected,
                 'total_survivors_rescued': rescued_count,
+                'unverified_candidates': len(self.survivors) - verified_detected,
                 'landmarks_mapped': len(self.landmarks),
                 'blocked_routes_logged': len(self.blocked_routes),
                 'pending_clues_unresolved': sum(1 for c in self.pending_clues if not c['resolved']),

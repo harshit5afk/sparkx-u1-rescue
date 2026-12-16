@@ -45,8 +45,8 @@ DASHBOARD_HTML = """<!doctype html>
     img { min-height: 210px; object-fit: contain; }
     canvas { height: 270px; display: block; border: 1px solid #334155; }
     .legend { font-size: 11px; color: var(--muted); margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
-    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #334155; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; table-layout: fixed; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #334155; word-break: break-word; vertical-align: top; }
     th { color: var(--muted); font-weight: 600; }
     .btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
     button { background: var(--accent); color: #0f172a; border: none; padding: 8px 12px; border-radius: 6px; font-weight: 700; cursor: pointer; }
@@ -416,9 +416,10 @@ async function refresh() {
     seisEl.textContent = (seisCoupled ? 'COUPLED' : 'MASKED') + ' (' + (fs.seismic_cues_count || 0) + ')';
     seisEl.style.color = seisCoupled ? '#86efac' : '#94a3b8';
     document.getElementById('co2Stat').textContent = (fs.co2_ppm || 420) + ' ppm';
-    const fRows = (fs.hypotheses || []).map(h =>
-      `<tr><td>${esc(h.id)}</td><td>${esc(h.classification)}</td><td>${Math.round((h.fused_confidence || 0) * 100)}%</td><td>${esc((h.contributing_sensors || []).join('+'))}</td></tr>`
-    ).join('');
+    const fRows = (fs.hypotheses || []).map(h => {
+      const sList = (h.contributing_sensors || []).map(s => s.replace('virtual_', '').replace('_scan', '')).join(', ');
+      return `<tr><td>${esc(h.id)}</td><td>${esc(h.classification)}</td><td>${Math.round((h.fused_confidence || 0) * 100)}%</td><td>${esc(sList)}</td></tr>`;
+    }).join('');
     document.getElementById('tFused').innerHTML = fRows || '<tr><td colspan="4">No candidates yet</td></tr>';
   } catch (e) {}
 }
