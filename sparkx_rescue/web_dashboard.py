@@ -123,6 +123,17 @@ DASHBOARD_HTML = """<!doctype html>
       <table><thead><tr><th>Label</th><th>Map (x,y)</th><th>Obs</th><th>Source</th></tr></thead><tbody id="tLm"></tbody></table>
       <div id="clueBox" style="margin-top:10px;font-size:12px;color:#cbd5e1;"></div>
     </div>
+
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:6px;">Virtual Multi-Sensor &amp; Fusion AI <small style="color:var(--muted);">(Simulated)</small></div>
+      <div style="font-size:12px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+        <span>Acoustic: <b id="acStat">QUIET</b></span>
+        <span>Seismic: <b id="seisStat">STANDBY</b></span>
+        <span>CO2: <b id="co2Stat">420 ppm</b> <small>(supp.)</small></span>
+      </div>
+      <img id="thermImg" style="min-height:110px;max-height:145px;object-fit:contain;" src="/thermal.jpg" alt="Waiting for virtual thermal camera..." />
+      <table style="margin-top:8px;"><thead><tr><th>Fused ID</th><th>Class</th><th>Likelihood</th><th>Sensors</th></tr></thead><tbody id="tFused"></tbody></table>
+    </div>
   </div>
 <script>
 const mapImg = new Image();
@@ -394,6 +405,21 @@ async function refresh() {
       `<div>• <b>${esc(c.landmark)}</b> (${esc(c.relation)}): "${esc(c.text)}" — <i>${c.resolved ? 'resolved' : 'pending'}</i></div>`
     ).join('');
     document.getElementById('clueBox').innerHTML = clues ? ('<b>Clues:</b>' + clues) : '';
+
+    const fs = d.fused_survivors || {};
+    const acNoise = Boolean(fs.acoustic_motor_interference);
+    const acEl = document.getElementById('acStat');
+    acEl.textContent = (acNoise ? 'MOTOR NOISE' : 'QUIET') + ' (' + (fs.acoustic_cues_count || 0) + ')';
+    acEl.style.color = acNoise ? '#fde047' : '#86efac';
+    const seisEl = document.getElementById('seisStat');
+    const seisCoupled = Boolean(fs.seismic_coupled);
+    seisEl.textContent = (seisCoupled ? 'COUPLED' : 'MASKED') + ' (' + (fs.seismic_cues_count || 0) + ')';
+    seisEl.style.color = seisCoupled ? '#86efac' : '#94a3b8';
+    document.getElementById('co2Stat').textContent = (fs.co2_ppm || 420) + ' ppm';
+    const fRows = (fs.hypotheses || []).map(h =>
+      `<tr><td>${esc(h.id)}</td><td>${esc(h.classification)}</td><td>${Math.round((h.fused_confidence || 0) * 100)}%</td><td>${esc((h.contributing_sensors || []).join('+'))}</td></tr>`
+    ).join('');
+    document.getElementById('tFused').innerHTML = fRows || '<tr><td colspan="4">No candidates yet</td></tr>';
   } catch (e) {}
 }
 async function sendCmd(cmd) {
@@ -411,6 +437,8 @@ function downloadJson() { window.location = '/api/memory.json'; }
 async function returnBase() { await fetch('/api/return_to_base', {method: 'POST'}); }
 setInterval(() => {
   loadMapImage();
+  const ti = document.getElementById('thermImg');
+  if (ti) ti.src = '/thermal.jpg?t=' + Date.now();
   refresh();
 }, 1200);
 loadMapImage();
@@ -443,9 +471,12 @@ class WebDashboardNode(Node):
         self.latest_dets_wall: float = 0.0
         self.low_light_active: bool = False
         self.latest_jpg: Optional[bytes] = None
+        self.latest_thermal_jpg: Optional[bytes] = None
+        self.latest_fused: Dict[str, Any] = {}
         self.latest_map_png: Optional[bytes] = None
         self.map_info: Optional[Dict[str, Any]] = None
         self.last_encode_wall: float = 0.0
+        self.last_thermal_wall: float = 0.0
         self.last_map_wall: float = 0.0
 
         self.tf_buffer = Buffer()
@@ -454,7 +485,9 @@ class WebDashboardNode(Node):
         self.create_subscription(String, '/sparkx/mission_status', self._status_cb, 10)
         self.create_subscription(String, '/sparkx/scene_decision', self._scene_cb, 10)
         self.create_subscription(String, '/sparkx/detections', self._det_cb, 10)
+        self.create_subscription(String, '/sparkx/fused_survivors', self._fused_cb, 10)
         self.create_subscription(Image, '/camera/image_raw', self._img_cb, 5)
+        self.create_subscription(Image, '/sparkx/thermal/image_raw', self._thermal_cb, 5)
         self.create_subscription(OccupancyGrid, '/map', self._map_cb, 5)
         self.return_pub = self.create_publisher(Bool, '/sparkx/return_to_base', 10)
         self.cmd_pub = self.create_publisher(String, '/sparkx/mission_command', 10)
@@ -499,6 +532,7 @@ class WebDashboardNode(Node):
                         payload = {
                             'mission_status': node_ref.mission_status,
                             'scene_decision': node_ref.scene_decision,
+                            'fused_survivors': node_ref.latest_fused,
                             'semantic_memory': mem,
                             'map_info': node_ref.map_info,
                             'robot_pose': rpose,
@@ -529,6 +563,18 @@ class WebDashboardNode(Node):
                         self.send_header('Content-Length', str(len(png)))
                         self.end_headers()
                         self.wfile.write(png)
+                elif path == '/thermal.jpg':
+                    with node_ref.lock:
+                        tjpg = node_ref.latest_thermal_jpg
+                    if tjpg is None:
+                        self.send_response(204)
+                        self.end_headers()
+                    else:
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'image/jpeg')
+                        self.send_header('Content-Length', str(len(tjpg)))
+                        self.end_headers()
+                        self.wfile.write(tjpg)
                 elif path == '/frame.jpg':
                     with node_ref.lock:
                         jpg = node_ref.latest_jpg
@@ -655,6 +701,28 @@ class WebDashboardNode(Node):
             data = json.loads(msg.data)
             with self.lock:
                 self.scene_decision = data
+        except Exception:
+            pass
+
+    def _fused_cb(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+            with self.lock:
+                self.latest_fused = data
+        except Exception:
+            pass
+
+    def _thermal_cb(self, msg: Image) -> None:
+        now = time.monotonic()
+        if now - self.last_thermal_wall < 0.8:
+            return
+        self.last_thermal_wall = now
+        try:
+            bgr = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            ok, buf = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+            if ok:
+                with self.lock:
+                    self.latest_thermal_jpg = buf.tobytes()
         except Exception:
             pass
 

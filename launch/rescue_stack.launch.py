@@ -1,3 +1,4 @@
+
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -21,11 +22,13 @@ def generate_launch_description():
     use_sim_time = LaunchConfiguration('use_sim_time', default='true')
     mock_organizer = LaunchConfiguration('mock_organizer', default='true')
     auto_start = LaunchConfiguration('auto_start', default='false')
+    enable_virtual_sensors = LaunchConfiguration('enable_virtual_sensors', default='true')
     nav2_params_file = LaunchConfiguration('nav2_params_file', default=default_nav2_params)
 
     declare_sim_time = DeclareLaunchArgument('use_sim_time', default_value='true')
     declare_mock = DeclareLaunchArgument('mock_organizer', default_value='true')
     declare_auto_start = DeclareLaunchArgument('auto_start', default_value='false')
+    declare_virtual_sensors = DeclareLaunchArgument('enable_virtual_sensors', default_value='true')
     declare_nav2_params = DeclareLaunchArgument('nav2_params_file', default_value=default_nav2_params)
 
     explore_params = os.path.join(pkg_sparkx, 'config', 'explore_params.yaml')
@@ -103,6 +106,34 @@ def generate_launch_description():
         ],
     )
 
+    virtual_sensors_node = TimerAction(
+        period=6.0,
+        actions=[
+            Node(
+                package='sparkx_rescue',
+                executable='virtual_sensors_node',
+                name='virtual_sensors_node',
+                output='screen',
+                condition=IfCondition(enable_virtual_sensors),
+                parameters=[{'use_sim_time': True}],
+            )
+        ],
+    )
+
+    sensor_fusion_node = TimerAction(
+        period=7.5,
+        actions=[
+            Node(
+                package='sparkx_rescue',
+                executable='sensor_fusion_node',
+                name='sensor_fusion_node',
+                output='screen',
+                condition=IfCondition(enable_virtual_sensors),
+                parameters=[{'use_sim_time': True}],
+            )
+        ],
+    )
+
     mission_node = TimerAction(
         period=9.0,
         actions=[
@@ -136,12 +167,15 @@ def generate_launch_description():
         declare_sim_time,
         declare_mock,
         declare_auto_start,
+        declare_virtual_sensors,
         declare_nav2_params,
         slam_launch,
         nav2_launch,
         explore_node,
         perception_node,
         ml_nav_node,
+        virtual_sensors_node,
+        sensor_fusion_node,
         mock_org_node,
         mission_node,
         dashboard_node,

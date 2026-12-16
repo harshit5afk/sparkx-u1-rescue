@@ -29,6 +29,8 @@ setup(
             'mission_controller = sparkx_rescue.mission_controller:main',
             'mock_organizer_node = sparkx_rescue.mock_organizer_node:main',
             'web_dashboard = sparkx_rescue.web_dashboard:main',
+            'virtual_sensors_node = sparkx_rescue.virtual_sensors_node:main',
+            'sensor_fusion_node = sparkx_rescue.sensor_fusion_node:main',
         ],
     },
 )

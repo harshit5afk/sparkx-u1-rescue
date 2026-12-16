@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from sparkx_rescue.semantic_memory import SemanticMemory
+from sparkx_rescue.sensor_fusion_engine import SensorFusionEngine
 
 
 class TestSparkXCoreLogic(unittest.TestCase):
@@ -51,6 +52,31 @@ class TestSparkXCoreLogic(unittest.TestCase):
         self.assertGreater(len(py_files), 0)
         for path in py_files:
             py_compile.compile(str(path), doraise=True)
+
+    def test_sensor_fusion_constraints_and_multimodal_promotion(self) -> None:
+        eng = SensorFusionEngine()
+        # High CO2 alone (plants/ventilation) must NEVER create or verify a survivor
+        eng.update_co2(850.0)
+        self.assertEqual(eng.evaluate(now_ts=100.0), [])
+
+        # Moving seismic reading must be ignored (motor vibration masks ground signal)
+        self.assertIsNone(eng.add_observation(3.6, -4.0, 'virtual_seismic', 0.9, now_ts=100.0, reliable=False))
+        self.assertEqual(eng.evaluate(now_ts=100.0), [])
+
+        # Single weak acoustic cue remains POSSIBLE_CANDIDATE
+        eng.add_observation(3.6, -4.0, 'virtual_acoustic', 0.85, now_ts=101.0, reliable=True)
+        res1 = eng.evaluate(now_ts=101.0)
+        self.assertEqual(len(res1), 1)
+        self.assertEqual(res1[0]['classification'], 'POSSIBLE_CANDIDATE')
+
+        # Adding OpenCV + Thermal + Stationary Seismic fuses into VERIFIED_SURVIVOR
+        eng.add_observation(3.55, -3.95, 'opencv', 0.92, now_ts=102.0, reliable=True)
+        eng.add_observation(3.6, -4.0, 'virtual_thermal', 0.90, now_ts=102.0, reliable=True)
+        eng.add_observation(3.6, -4.0, 'virtual_seismic', 0.88, now_ts=102.0, reliable=True)
+        res2 = eng.evaluate(now_ts=102.0)
+        self.assertEqual(res2[0]['classification'], 'VERIFIED_SURVIVOR')
+        self.assertGreater(res2[0]['fused_confidence'], 0.62)
+        self.assertIn('virtual_thermal', res2[0]['contributing_sensors'])
 
 
 if __name__ == '__main__':

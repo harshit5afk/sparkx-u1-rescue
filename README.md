@@ -17,10 +17,10 @@ To keep live demonstrations strictly accurate, implemented simulation capabiliti
   - Autonomous 2D SLAM (`slam_toolbox`), Nav2 path planning (`nav2_bringup`), autonomous exploration (`explore_lite` + unknown-gain `FRONTIER_FALLBACK`), and blocked-route replanning.
   - **ML Terrain/Scene Adaptation & IMU Self-Stability:** 12-feature `RandomForestClassifier` (`ml_navigator_node.py`) classifying `open_corridor`, `room_junction`, `narrow_debris`, `blocked_passage`, live `/imu` pitch/roll self-stability monitor (`STABLE` / `CAUTION` / `UNSTABLE_TILT`), Night Rescue speed cap, `/sparkx/battery_level` telemetry, and dynamic Nav2 `/speed_limit`.
   - **Hybrid Survivor & Landmark Perception:** `YOLOv8n` + OpenCV HSV + CLAHE low-light contrast enhancement (`NIGHT / CLAHE` toggle or automatic darkness trigger) + coherent `/scan` LiDAR beam localization into `/map`, hazard `severity` tags (`CRITICAL`/`INFO`), and multi-observation `candidate -> verified` tracking (`perception_node.py`, `semantic_memory.py`).
-  - **Mission Autonomy & Semantic Memory:** Hint clue resolution, persistent `~/sparkx_outputs/semantic_memory.json` + `final_map.yaml/.pgm`, zero-teleop `web_dashboard.py` (`http://localhost:8080`) with non-overlapping map pills, 10 FPS overlays, IMU/Night/Battery HUD, Night Mode toggle, timeline, and JSON export.
-- **Proposed Extensions (`RESQ-TERRA` Physical Hardware Roadmap — Not Active in Current Gazebo World):**
-  - **RESQ-TERRA** hybrid tracked chassis with 2 primary tracks, 2 articulated front flippers, adjustable rear support, rotating sensor head, and modular sensor bay (`Flipper Joint Controller`, active climb obstacle evaluator).
-  - **Additional Physical Sensors:** Thermal LWIR camera, microphone array (acoustic + optional DOA), surface-coupled seismic/vibration sensor (motor-off quiet windows), strictly supplementary CO2 sensor, and multi-modal physical `Sensor Fusion Engine` (noting thermal/IR cannot penetrate solid concrete or thick walls).
+  - **Simulated Virtual Multi-Sensor & Fusion AI:** Physically-constrained virtual **Thermal LWIR** (`/sparkx/thermal/image_raw`, wall-occluded via `/scan`), **Acoustic Mic Array** (`/sparkx/acoustic_cues`, motor-noise aware), **Seismic Ground Probe** (`/sparkx/seismic_cues`, stationary-coupled only), supplementary **CO2** (`/sparkx/co2_ppm`, non-confirmatory), and `SensorFusionEngine` (`sensor_fusion_node.py` -> `/sparkx/fused_survivors` classifying `POSSIBLE_CANDIDATE` vs `VERIFIED_SURVIVOR`).
+  - **Mission Autonomy & Semantic Memory:** Hint clue resolution, Pause/Resume state restoration, persistent `~/sparkx_outputs/semantic_memory.json` (with `load()` support) + `final_map.yaml/.pgm`, localhost-bound XSS-safe `web_dashboard.py` (`http://localhost:8080`) with non-overlapping map pills, 10 FPS overlays, thermal preview, IMU/Night/Battery HUD, timeline, and JSON export.
+- **Proposed Future Extensions (Post-Competition Phase 2):**
+  - Multi-robot namespaced coordination (`multirobot_map_merge`, aerial drone reconnaissance, autonomous task allocation) and custom Gazebo tracked/flipper URDF (`Flipper Joint Controller`).
 
 ---
 
@@ -31,10 +31,12 @@ Gazebo Disaster World (/scan, /camera/image_raw, /camera/camera_info, /odom, /im
    ├──> slam_toolbox (online_async) ──────────> /map + TF (map -> odom)
    ├──> nav2_bringup + explore_lite ──────────> /navigate_to_pose + /cmd_vel
    ├──> perception_node (YOLOv8n + OpenCV + CLAHE) ─> /sparkx/detections (map frame)
-   ├──> ml_navigator_node (RandomForest) ─────> /sparkx/scene_decision + /speed_limit
+   ├──> virtual_sensors_node (Simulated) ─────> /sparkx/{thermal,acoustic_cues,seismic_cues,co2_ppm}
+   ├──> sensor_fusion_node (SensorFusionEngine)> /sparkx/fused_survivors
+   ├──> ml_navigator_node (RandomForest + IMU)> /sparkx/scene_decision + /speed_limit + /sparkx/stability
    ├──> mission_controller (State Machine + SemanticMemory + Safe Map Frontier Fallback)
    │       └── rescue_interface.py <──> Organizer / mock_organizer_node
-   └──> web_dashboard (http://localhost:8080)
+   └──> web_dashboard (http://127.0.0.1:8080)
 ```
 
 ### Key Modules
@@ -42,11 +44,14 @@ Gazebo Disaster World (/scan, /camera/image_raw, /camera/camera_info, /odom, /im
 | File | Purpose |
 | :--- | :--- |
 | `sparkx_rescue/perception_node.py` | Hybrid **YOLOv8n + OpenCV** detector with low-light CLAHE enhancement; projects detections into `map` frame using coherent `/scan` LiDAR beams + `tf2_ros`. |
-| `scripts/train_nav_model.py` & `sparkx_rescue/ml_navigator_node.py` | **Trained `RandomForestClassifier`** (120 trees, 12 LiDAR + Canny-edge/brightness features; 99.58% accuracy on 480-sample synthetic test split) classifying `open_corridor`, `narrow_debris`, `blocked_passage`, and `room_junction`, adjusting `/speed_limit`. |
-| `sparkx_rescue/semantic_memory.py` | Persistent memory for landmarks, deduplicated survivors (1.5m merge radius), explored waypoints, blocked routes, and pending clues; exports `~/sparkx_outputs/semantic_memory.json` alongside `final_map.pgm/.yaml`. |
+| `sparkx_rescue/virtual_sensors_node.py` | Simulates wall-occluded virtual LWIR Thermal camera, motor-noise-aware Acoustic Mic, stationary Seismic Vibration probe, and supplementary CO2 readings. |
+| `sparkx_rescue/sensor_fusion_engine.py` & `sensor_fusion_node.py` | Multi-modal weighted hypothesis fusion publishing `/sparkx/fused_survivors` (`POSSIBLE_CANDIDATE` vs `VERIFIED_SURVIVOR`). |
+| `scripts/train_nav_model.py` & `sparkx_rescue/ml_navigator_node.py` | **Trained `RandomForestClassifier`** (120 trees, 12 LiDAR + Canny-edge/brightness features; 99.58% accuracy on 480-sample synthetic test split) + `/imu` tilt self-stability monitor & Night speed cap, adjusting `/speed_limit`. |
+| `sparkx_rescue/semantic_memory.py` | Persistent memory for landmarks, deduplicated survivors (1.5m merge radius), explored waypoints, blocked routes, and pending clues; supports save & `load()` restore to `~/sparkx_outputs/semantic_memory.json`. |
 | `sparkx_rescue/rescue_interface.py` & `mock_organizer_node.py` | Isolated, swappable ROS adapter for rescue confirmation and structured hint messages (`/organizer/rescue_request` & `/organizer/rescue_response`). |
-| `sparkx_rescue/mission_controller.py` | Autonomous state machine (`INIT -> EXPLORE / FRONTIER_FALLBACK -> APPROACH_SURVIVOR -> CONFIRM_RESCUE -> NAVIGATE_CLUE -> SEARCH_CLUE_AREA -> RETURN_TO_BASE -> MISSION_COMPLETE`) with no manual intervention. |
-| `sparkx_rescue/web_dashboard.py` | Live monitoring UI at `http://localhost:8080` showing mission state, ML scene decisions, live camera with bounding boxes, survivors, landmarks, hints, and JSON export. |
+| `sparkx_rescue/mission_controller.py` | Autonomous state machine (`INIT -> EXPLORE / FRONTIER_FALLBACK -> APPROACH_SURVIVOR -> CONFIRM_RESCUE -> NAVIGATE_CLUE -> SEARCH_CLUE_AREA -> RETURN_TO_BASE -> MISSION_COMPLETE`) with Pause/Resume state restoration and zero teleop. |
+| `sparkx_rescue/web_dashboard.py` | Localhost (`127.0.0.1:8080`) monitoring UI with XSS escaping, non-overlapping map pills, camera overlays, virtual thermal & fusion panel, IMU/Night/Battery HUD, timeline, and JSON export. |
+| `tests/test_core_logic.py` | Automated unit & compile tests covering `SemanticMemory`, `SensorFusionEngine` physical constraints, and module syntax (`python -m unittest discover`). |
 | `worlds/disaster_world.world` | Offline 12m x 12m Gazebo test building with rooms, corridors, debris, rescue base pad, colored landmarks (`red_tank`, `blue_barrel`, `yellow_crate`), and 2 survivors. |
 
 ---
