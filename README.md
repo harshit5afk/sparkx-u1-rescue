@@ -1,16 +1,37 @@
-# SparkX U1 — Autonomous Disaster Response and Rescue Robot
+# SparkX U1 / RESQ-AI — Autonomous Disaster Response and Rescue Robot
 
-Autonomous search-and-rescue system built in **ROS 2 Humble** and **Gazebo Classic 11** (TurtleBot3 Waffle) for **Techfest IIT Bombay 2026-27 (SparkX — UG Theme U1)**.
+Autonomous search-and-rescue system built in **ROS 2 Humble** and **Gazebo Classic 11** (`turtlebot3_waffle`) for **Techfest IIT Bombay 2026-27 (SparkX — UG Theme U1)**, paired with the **RESQ-TERRA** multi-terrain hardware & multi-sensor fusion architecture.
+
+> **Documentation Index**
+> - **[RESQ-TERRA Architecture, Multi-Sensor Fusion & Night Rescue Design](docs/RESQ_TERRA_ARCHITECTURE.md)** — 5-design comparison, RESQ-TERRA specs, sensor limitations, fusion pipeline, Night Rescue Mode, and Current vs. Proposed ROS 2 nodes.
+> - **[Competition Demo & Presentation Guide](docs/PRESENTATION_GUIDE.md)** — Live simulation demo script (strictly implemented features) + hardware roadmap slides.
 
 ---
 
-## System Architecture
+## Implemented vs. Proposed Architecture
+
+To keep live demonstrations strictly accurate, implemented simulation capabilities are separated from proposed physical-platform extensions:
+
+- **Implemented & Tested (Live ROS 2 Humble + Gazebo Simulation):**
+  - Differential-drive UGV (`turtlebot3_waffle`) in `worlds/disaster_world.world` (360° 2D LiDAR `/scan`, RGB camera `/camera/image_raw`, `/odom`, `/imu`).
+  - Autonomous 2D SLAM (`slam_toolbox`), Nav2 path planning (`nav2_bringup`), autonomous exploration (`explore_lite` + unknown-gain `FRONTIER_FALLBACK`), and blocked-route replanning.
+  - **ML Terrain/Scene Adaptation:** 12-feature `RandomForestClassifier` (`ml_navigator_node.py`) classifying `open_corridor`, `room_junction`, `narrow_debris`, `blocked_passage` and adjusting Nav2 `/speed_limit` (`100%`, `95%`, `80%`, `65%`).
+  - **Hybrid Survivor & Landmark Perception:** `YOLOv8n` + OpenCV HSV + CLAHE low-light contrast enhancement + coherent `/scan` LiDAR beam localization into `/map` (`perception_node.py`).
+  - **Mission Autonomy & Semantic Memory:** Hint clue resolution, persistent `~/sparkx_outputs/semantic_memory.json` + `final_map.yaml/.pgm`, zero-teleop `web_dashboard.py` (`http://localhost:8080`) with non-overlapping map pills, 10 FPS overlays, timeline, and JSON export.
+- **Proposed Extensions (`RESQ-TERRA` Roadmap — Not Active in Current Gazebo World):**
+  - **RESQ-TERRA** hybrid tracked chassis with 2 primary tracks, 2 articulated front flippers, adjustable rear support, rotating sensor head, and modular sensor bay (`Adaptive Mobility Controller`, `Flipper Joint Controller`, IMU pitch/roll self-stability monitor).
+  - **Multi-Sensor Survivor Detection & Fusion:** Thermal LWIR camera, microphone array (acoustic + optional DOA), surface-coupled seismic/vibration sensor (motor-off quiet windows), strictly supplementary CO2 sensor, and `Sensor Fusion Engine` separating *Possible Candidates* from *Verified Survivors*.
+  - **Night Rescue Mode Controller:** Low-light trigger coordinating thermal + IR illumination (noting neither sees through solid concrete/thick walls), LiDAR navigation, reduced speed, and stationary motor-off acoustic/seismic sampling.
+
+---
+
+## System Architecture (Implemented ROS 2 Stack)
 
 ```
-Gazebo Disaster World (/scan, /camera/image_raw, /camera/camera_info, /odom)
+Gazebo Disaster World (/scan, /camera/image_raw, /camera/camera_info, /odom, /imu)
    ├──> slam_toolbox (online_async) ──────────> /map + TF (map -> odom)
    ├──> nav2_bringup + explore_lite ──────────> /navigate_to_pose + /cmd_vel
-   ├──> perception_node (YOLOv8n + OpenCV) ───> /sparkx/detections (map frame)
+   ├──> perception_node (YOLOv8n + OpenCV + CLAHE) ─> /sparkx/detections (map frame)
    ├──> ml_navigator_node (RandomForest) ─────> /sparkx/scene_decision + /speed_limit
    ├──> mission_controller (State Machine + SemanticMemory + Safe Map Frontier Fallback)
    │       └── rescue_interface.py <──> Organizer / mock_organizer_node
