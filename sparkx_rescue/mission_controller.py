@@ -223,6 +223,7 @@ class MissionController(Node):
         frontier = (free_closed == 1) & (unk_adj == 1) & (occ_pad == 0)
         num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(frontier.astype(np.uint8), connectivity=8)
 
+        win = max(12, int(1.2 / max(res, 0.01)))
         best_score = -1.0
         best_pt: Optional[Tuple[float, float]] = None
         for idx in range(1, num_labels):
@@ -230,6 +231,12 @@ class MissionController(Node):
             if area < 5:
                 continue
             cx_px, cy_px = float(centroids[idx][0]), float(centroids[idx][1])
+            ix, iy = int(round(cx_px)), int(round(cy_px))
+            y0, y1 = max(0, iy - win), min(m.info.height, iy + win)
+            x0, x1 = max(0, ix - win), min(m.info.width, ix + win)
+            unk_gain = int(np.count_nonzero(unknown[y0:y1, x0:x1]))
+            if unk_gain < 80:
+                continue
             wx = ox + (cx_px + 0.5) * res
             wy = oy + (cy_px + 0.5) * res
             dist = math.hypot(wx - rx, wy - ry)
@@ -245,7 +252,7 @@ class MissionController(Node):
                 min_visited = 2.0
             if min_visited < 0.7:
                 continue
-            score = (math.sqrt(area) * min(min_visited, 3.0)) / max(dist, 1.5)
+            score = (unk_gain * min(min_visited, 2.5)) / max(dist, 2.0)
             if score > best_score:
                 best_score = score
                 best_pt = (wx, wy)
@@ -544,6 +551,7 @@ class MissionController(Node):
             fx, fy = self.active_frontier
             if math.hypot(pose[0] - fx, pose[1] - fy) <= 0.85:
                 self._cancel_nav_goal()
+                self.failed_frontiers.append((fx, fy))
                 self.active_frontier = None
                 self.last_motion_wall = now
                 next_pt = self._find_safe_frontier(pose[0], pose[1])
