@@ -201,21 +201,118 @@ function drawMap(d) {
       ctx.restore();
     }
   });
-  // Landmarks
-  Object.values(mem.landmarks || {}).forEach(l => {
-    const [lx, ly] = toPx(l.x, l.y);
-    ctx.fillStyle = '#38bdf8';
-    ctx.beginPath(); ctx.arc(lx, ly, 4.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#e0f2fe'; ctx.font = '11px sans-serif';
-    ctx.fillText(l.label, lx + 6, ly + 4);
-  });
-  // Survivors
+  // Collect markers (draw dots first, then place non-overlapping label pills)
+  const labelItems = [];
+  const placedBoxes = [];
+
+  Object.values(mem.landmarks || {})
+    .sort((a, b) => (b.observations || 1) - (a.observations || 1))
+    .forEach(l => {
+      const [lx, ly] = toPx(l.x, l.y);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath(); ctx.arc(lx, ly, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#020617'; ctx.lineWidth = 1; ctx.stroke();
+      placedBoxes.push([lx - 6, ly - 6, 12, 12]);
+      labelItems.push({
+        px: lx, py: ly, text: l.label,
+        fg: '#e0f2fe', border: 'rgba(56,189,248,0.55)',
+        font: '11px sans-serif', priority: 2
+      });
+    });
+
   (mem.survivors || []).forEach(s => {
     const [sx, sy] = toPx(s.x, s.y);
-    ctx.fillStyle = s.status === 'rescued' ? '#22c55e' : '#ef4444';
+    const col = s.status === 'rescued' ? '#22c55e' : '#ef4444';
+    ctx.fillStyle = col;
     ctx.beginPath(); ctx.arc(sx, sy, 5.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif';
-    ctx.fillText(s.id, sx + 7, sy + 4);
+    ctx.strokeStyle = '#020617'; ctx.lineWidth = 1.2; ctx.stroke();
+    placedBoxes.push([sx - 7, sy - 7, 14, 14]);
+    labelItems.push({
+      px: sx, py: sy, text: s.id,
+      fg: '#ffffff', border: col,
+      font: 'bold 11px sans-serif', priority: 1
+    });
+  });
+
+  // Sort survivors first so key labels stay closest to their true coordinates
+  labelItems.sort((a, b) => a.priority - b.priority);
+
+  const overlapArea = (a, b) => {
+    const ix = Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]));
+    const iy = Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
+    return ix * iy;
+  };
+
+  labelItems.forEach(item => {
+    ctx.font = item.font;
+    const tw = ctx.measureText(item.text).width;
+    const pw = Math.ceil(tw + 8);
+    const ph = 15;
+    const margin = 4;
+
+    const candidates = [
+      [item.px + 9, item.py - ph / 2],
+      [item.px - pw / 2, item.py + 9],
+      [item.px - pw / 2, item.py - ph - 9],
+      [item.px - pw - 9, item.py - ph / 2],
+      [item.px + 8, item.py + 8],
+      [item.px + 8, item.py - ph - 8],
+      [item.px - pw - 8, item.py + 8],
+      [item.px - pw - 8, item.py - ph - 8],
+      [item.px + 18, item.py - ph - 18],
+      [item.px - pw - 18, item.py - ph - 18],
+      [item.px + 18, item.py + 18],
+      [item.px - pw - 18, item.py + 18],
+      [item.px - pw / 2, item.py + 24],
+      [item.px - pw / 2, item.py - ph - 24],
+      [item.px + 26, item.py - ph / 2],
+      [item.px - pw - 26, item.py - ph / 2],
+    ];
+
+    let best = null;
+    let bestScore = Infinity;
+    for (const [rawX, rawY] of candidates) {
+      const bx = Math.max(margin, Math.min(canvas.width - pw - margin, rawX));
+      const by = Math.max(margin, Math.min(canvas.height - ph - margin, rawY));
+      const rect = [bx, by, pw, ph];
+      let overlap = 0;
+      for (const used of placedBoxes) {
+        overlap += overlapArea(rect, used);
+      }
+      // Prefer zero overlap first, then closeness to marker
+      const cx = bx + pw / 2, cy = by + ph / 2;
+      const score = overlap * 1000 + Math.hypot(cx - item.px, cy - item.py) * 0.05;
+      if (score < bestScore) {
+        bestScore = score;
+        best = rect;
+      }
+      if (overlap === 0) break;
+    }
+
+    const [bx, by] = best;
+    placedBoxes.push([bx - 2, by - 2, pw + 4, ph + 4]);
+
+    // Draw subtle leader line if label moved away from its dot
+    const nearX = Math.max(bx, Math.min(bx + pw, item.px));
+    const nearY = Math.max(by, Math.min(by + ph, item.py));
+    if (Math.hypot(nearX - item.px, nearY - item.py) > 8) {
+      ctx.save();
+      ctx.strokeStyle = item.border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(item.px, item.py);
+      ctx.lineTo(nearX, nearY);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.86)';
+    ctx.strokeStyle = item.border;
+    ctx.lineWidth = 1;
+    ctx.fillRect(bx, by, pw, ph);
+    ctx.strokeRect(bx, by, pw, ph);
+    ctx.fillStyle = item.fg;
+    ctx.fillText(item.text, bx + 4, by + 11);
   });
   // Robot pose arrow
   const rp = d.robot_pose;
