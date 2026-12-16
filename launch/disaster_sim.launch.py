@@ -2,7 +2,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import IncludeLaunchDescription, SetEnvironmentVariable, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 
@@ -18,6 +18,8 @@ def generate_launch_description():
 
     world = os.path.join(pkg_sparkx, 'worlds', 'disaster_world.world')
     tb3_launch_dir = os.path.join(pkg_tb3_gazebo, 'launch')
+
+    disable_online_db = SetEnvironmentVariable('GAZEBO_MODEL_DATABASE_URI', '')
 
     gzserver_cmd = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -39,14 +41,20 @@ def generate_launch_description():
         launch_arguments={'use_sim_time': use_sim_time}.items(),
     )
 
-    spawn_turtlebot_cmd = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(tb3_launch_dir, 'spawn_turtlebot3.launch.py')
-        ),
-        launch_arguments={'x_pose': x_pose, 'y_pose': y_pose}.items(),
+    spawn_turtlebot_cmd = TimerAction(
+        period=5.0,
+        actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    os.path.join(tb3_launch_dir, 'spawn_turtlebot3.launch.py')
+                ),
+                launch_arguments={'x_pose': x_pose, 'y_pose': y_pose}.items(),
+            )
+        ],
     )
 
     ld = LaunchDescription()
+    ld.add_action(disable_online_db)
     ld.add_action(gzserver_cmd)
     ld.add_action(gzclient_cmd)
     ld.add_action(robot_state_publisher_cmd)

@@ -3,6 +3,7 @@ set -e
 
 source /opt/ros/humble/setup.bash
 export TURTLEBOT3_MODEL=waffle
+export GAZEBO_MODEL_DATABASE_URI=""
 
 echo "[1/5] Cleaning old Gazebo processes..."
 killall -9 gzserver gzclient 2>/dev/null || true
