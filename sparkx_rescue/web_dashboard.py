@@ -74,6 +74,11 @@ DASHBOARD_HTML = """<!doctype html>
     <div class="card">
       <div>Mission State: <span id="state" class="badge">INIT</span> &nbsp; Elapsed: <b id="elapsed">0s</b></div>
       <div style="margin-top:8px;font-size:13px;">ML Scene Decision: <b id="scene">-</b> (<span id="sceneConf">-</span>)</div>
+      <div style="margin-top:6px;font-size:12px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap;">
+        <span>IMU: <b id="imuStat" style="color:#86efac;">STABLE</b> (<span id="imuAngles">0°/0°</span>)</span>
+        <span>Light: <b id="nightStat">DAY</b></span>
+        <span>Battery(sim): <b id="batPct">100%</b></span>
+      </div>
       <div class="kpis">
         <div class="kpi"><div class="v" id="kSurv">0 / 0</div><div class="l">Rescued / Detected</div></div>
         <div class="kpi"><div class="v" id="kLm">0</div><div class="l">Landmarks Mapped</div></div>
@@ -85,6 +90,7 @@ DASHBOARD_HTML = """<!doctype html>
         <button class="sec" onclick="sendCmd('pause')">⏸ Pause</button>
         <button class="sec" onclick="sendCmd('resume')">▶ Resume</button>
         <button class="sec" onclick="returnBase()">🏠 Return to Base</button>
+        <button class="sec" id="nightBtn" onclick="toggleNight()">🌙 Night Mode</button>
         <button onclick="downloadJson()">⬇ Memory JSON</button>
       </div>
     </div>
@@ -346,6 +352,15 @@ async function refresh() {
     const sc = d.scene_decision || {};
     document.getElementById('scene').textContent = sc.scene_class || ms.scene || '-';
     document.getElementById('sceneConf').textContent = sc.confidence ? (Math.round(sc.confidence * 100) + '%') : '-';
+    const imuEl = document.getElementById('imuStat');
+    const imuSt = sc.stability_status || 'STABLE';
+    imuEl.textContent = imuSt;
+    imuEl.style.color = imuSt === 'STABLE' ? '#86efac' : (imuSt === 'CAUTION' ? '#fde047' : '#fca5a5');
+    document.getElementById('imuAngles').textContent = (sc.pitch_deg || 0) + '°/' + (sc.roll_deg || 0) + '°';
+    const nMode = Boolean(sc.night_rescue_mode);
+    document.getElementById('nightStat').textContent = nMode ? 'NIGHT RESCUE' : 'DAY / NORMAL';
+    document.getElementById('nightStat').style.color = nMode ? '#fde047' : '#cbd5e1';
+    if (sc.battery_pct !== undefined) document.getElementById('batPct').textContent = sc.battery_pct + '%';
     document.getElementById('kSurv').textContent = (sum.total_survivors_rescued || 0) + ' / ' + (sum.total_survivors_detected || 0);
     document.getElementById('kLm').textContent = sum.landmarks_mapped || 0;
     document.getElementById('kClues').textContent = sum.pending_clues_unresolved || 0;
@@ -359,9 +374,11 @@ async function refresh() {
     ).join('');
     if (evs) document.getElementById('timeline').innerHTML = evs;
 
-    const survRows = (mem.survivors || []).map(s =>
-      `<tr><td>${s.id}</td><td>(${s.x}, ${s.y})</td><td>${s.status}</td><td>${s.confidence}</td><td>${s.hint ? s.hint.text : '-'}</td></tr>`
-    ).join('');
+    const survRows = (mem.survivors || []).map(s => {
+      const ver = s.verification || ((s.observations || 1) >= 2 || s.status === 'rescued' ? 'verified' : 'candidate');
+      const mods = (s.modalities || [s.source || 'cv']).join('+');
+      return `<tr><td>${s.id}</td><td>(${s.x}, ${s.y})</td><td>${s.status} <small style="color:#94a3b8;">(${ver}, ${mods})</small></td><td>${s.confidence}</td><td>${s.hint ? s.hint.text : '-'}</td></tr>`;
+    }).join('');
     document.getElementById('tSurv').innerHTML = survRows || '<tr><td colspan="5">None yet</td></tr>';
 
     const lmRows = Object.values(mem.landmarks || {}).map(l =>
@@ -377,6 +394,13 @@ async function refresh() {
 }
 async function sendCmd(cmd) {
   await fetch('/api/command', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({cmd})});
+  refresh();
+}
+let nightOverride = false;
+async function toggleNight() {
+  nightOverride = !nightOverride;
+  await fetch('/api/night_mode', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: nightOverride})});
+  document.getElementById('nightBtn').textContent = nightOverride ? '☀ Day / Auto' : '🌙 Night Mode';
   refresh();
 }
 function downloadJson() { window.location = '/api/memory.json'; }
@@ -411,6 +435,7 @@ class WebDashboardNode(Node):
         self.scene_decision: Dict[str, Any] = {}
         self.latest_dets: List[Dict[str, Any]] = []
         self.latest_dets_wall: float = 0.0
+        self.low_light_active: bool = False
         self.latest_jpg: Optional[bytes] = None
         self.latest_map_png: Optional[bytes] = None
         self.map_info: Optional[Dict[str, Any]] = None
@@ -427,6 +452,7 @@ class WebDashboardNode(Node):
         self.create_subscription(OccupancyGrid, '/map', self._map_cb, 5)
         self.return_pub = self.create_publisher(Bool, '/sparkx/return_to_base', 10)
         self.cmd_pub = self.create_publisher(String, '/sparkx/mission_command', 10)
+        self.night_pub = self.create_publisher(Bool, '/sparkx/night_mode', 10)
 
         node_ref = self
 
@@ -538,6 +564,13 @@ class WebDashboardNode(Node):
                         node_ref.cmd_pub.publish(m)
                     self.send_response(200)
                     self.end_headers()
+                elif self.path == '/api/night_mode':
+                    data = self._read_json_body()
+                    m = Bool()
+                    m.data = bool(data.get('enabled', False))
+                    node_ref.night_pub.publish(m)
+                    self.send_response(200)
+                    self.end_headers()
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -612,6 +645,7 @@ class WebDashboardNode(Node):
             with self.lock:
                 self.latest_dets = boxes
                 self.latest_dets_wall = time.monotonic()
+                self.low_light_active = bool(data.get('low_light_enhanced', False))
         except Exception:
             pass
 
@@ -624,6 +658,13 @@ class WebDashboardNode(Node):
             bgr = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
             with self.lock:
                 dets = list(self.latest_dets) if (now - self.latest_dets_wall < 1.8) else []
+                low_light = self.low_light_active
+            if low_light:
+                lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+                l_ch, a_ch, b_ch = cv2.split(lab)
+                l_eq = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(l_ch)
+                bgr = cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+                cv2.putText(bgr, 'NIGHT / CLAHE', (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2)
             for det in dets:
                 bbox = det.get('bbox')
                 if not bbox or len(bbox) != 4:
@@ -635,8 +676,10 @@ class WebDashboardNode(Node):
                 conf_str = f"{float(conf_val):.2f}" if conf_val != '' else ''
                 dist_val = det.get('distance')
                 dist_str = f" {float(dist_val):.2f}m" if dist_val is not None else ''
-                tag = f"{det.get('label', '')} {conf_str} [{det.get('source', '')}]{dist_str}".strip()
-                cv2.putText(bgr, tag, (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, color, 2)
+                sev = det.get('severity', '')
+                sev_str = f"[{sev}] " if sev else ''
+                tag = f"{sev_str}{det.get('label', '')} {conf_str} [{det.get('source', '')}]{dist_str}".strip()
+                cv2.putText(bgr, tag, (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.46, color, 2)
             ok, buf = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
             if ok:
                 with self.lock:

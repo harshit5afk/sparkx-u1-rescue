@@ -17,7 +17,7 @@ from geometry_msgs.msg import PointStamped
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, LaserScan
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformException, TransformListener
 from ultralytics import YOLO
 from visualization_msgs.msg import Marker, MarkerArray
@@ -82,6 +82,8 @@ class PerceptionNode(Node):
         self.img_width: int = 640
         self.latest_scan: Optional[LaserScan] = None
         self.last_process_wall: float = 0.0
+        self.forced_night_mode: bool = False
+        self.last_low_light: bool = False
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -89,6 +91,7 @@ class PerceptionNode(Node):
         self.create_subscription(CameraInfo, '/camera/camera_info', self._camera_info_cb, 10)
         self.create_subscription(LaserScan, '/scan', self._scan_cb, 10)
         self.create_subscription(Image, '/camera/image_raw', self._image_cb, 10)
+        self.create_subscription(Bool, '/sparkx/night_mode', self._night_cb, 10)
 
         self.det_pub = self.create_publisher(String, '/sparkx/detections', 10)
         self.marker_pub = self.create_publisher(MarkerArray, '/sparkx/detection_markers', 10)
@@ -107,14 +110,20 @@ class PerceptionNode(Node):
     def _scan_cb(self, msg: LaserScan) -> None:
         self.latest_scan = msg
 
+    def _night_cb(self, msg: Bool) -> None:
+        self.forced_night_mode = bool(msg.data)
+
     def _enhance_lighting(self, bgr: np.ndarray) -> np.ndarray:
-        """Apply CLAHE in LAB space only when image is dark for low-light robustness."""
+        """Apply CLAHE in LAB space in low-light or Night Rescue Mode."""
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        if float(np.mean(gray)) >= self.low_light_thresh:
+        is_dark = float(np.mean(gray)) < self.low_light_thresh
+        self.last_low_light = is_dark or self.forced_night_mode
+        if not self.last_low_light:
             return bgr
         lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)
-        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+        clip = 3.0 if self.forced_night_mode else 2.5
+        clahe = cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8))
         l_eq = clahe.apply(l_ch)
         return cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
 
@@ -323,16 +332,24 @@ class PerceptionNode(Node):
 
         overlay_boxes: List[Dict] = []
         for det in raw_dets:
+            severity = 'CRITICAL' if det['category'] == 'survivor' else 'INFO'
+            det['severity'] = severity
             proj = self._project_to_map(det, w)
             x1, y1, x2, y2 = det['bbox']
             color = (0, 140, 255) if det['category'] == 'survivor' else (255, 200, 0)
             cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
             tag = f"{det['label']} {det['confidence']:.2f} [{det['source']}]"
             box_entry = dict(det)
+            box_entry['severity'] = severity
             if proj is not None:
+                proj['severity'] = severity
+                proj['modalities'] = [det['source'], 'lidar_scan']
+                box_entry['modalities'] = proj['modalities']
                 tag += f" {proj['distance']:.2f}m"
                 box_entry['distance'] = proj['distance']
                 projected.append(proj)
+            else:
+                box_entry['modalities'] = [det['source']]
             overlay_boxes.append(box_entry)
             cv2.putText(
                 annotated,
@@ -346,6 +363,8 @@ class PerceptionNode(Node):
 
         payload = {
             'timestamp': time.time(),
+            'low_light_enhanced': bool(self.last_low_light),
+            'night_mode': bool(self.forced_night_mode),
             'detections': projected,
             'overlay_boxes': overlay_boxes,
         }

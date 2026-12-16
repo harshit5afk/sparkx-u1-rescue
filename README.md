@@ -15,13 +15,12 @@ To keep live demonstrations strictly accurate, implemented simulation capabiliti
 - **Implemented & Tested (Live ROS 2 Humble + Gazebo Simulation):**
   - Differential-drive UGV (`turtlebot3_waffle`) in `worlds/disaster_world.world` (360° 2D LiDAR `/scan`, RGB camera `/camera/image_raw`, `/odom`, `/imu`).
   - Autonomous 2D SLAM (`slam_toolbox`), Nav2 path planning (`nav2_bringup`), autonomous exploration (`explore_lite` + unknown-gain `FRONTIER_FALLBACK`), and blocked-route replanning.
-  - **ML Terrain/Scene Adaptation:** 12-feature `RandomForestClassifier` (`ml_navigator_node.py`) classifying `open_corridor`, `room_junction`, `narrow_debris`, `blocked_passage` and adjusting Nav2 `/speed_limit` (`100%`, `95%`, `80%`, `65%`).
-  - **Hybrid Survivor & Landmark Perception:** `YOLOv8n` + OpenCV HSV + CLAHE low-light contrast enhancement + coherent `/scan` LiDAR beam localization into `/map` (`perception_node.py`).
-  - **Mission Autonomy & Semantic Memory:** Hint clue resolution, persistent `~/sparkx_outputs/semantic_memory.json` + `final_map.yaml/.pgm`, zero-teleop `web_dashboard.py` (`http://localhost:8080`) with non-overlapping map pills, 10 FPS overlays, timeline, and JSON export.
-- **Proposed Extensions (`RESQ-TERRA` Roadmap — Not Active in Current Gazebo World):**
-  - **RESQ-TERRA** hybrid tracked chassis with 2 primary tracks, 2 articulated front flippers, adjustable rear support, rotating sensor head, and modular sensor bay (`Adaptive Mobility Controller`, `Flipper Joint Controller`, IMU pitch/roll self-stability monitor).
-  - **Multi-Sensor Survivor Detection & Fusion:** Thermal LWIR camera, microphone array (acoustic + optional DOA), surface-coupled seismic/vibration sensor (motor-off quiet windows), strictly supplementary CO2 sensor, and `Sensor Fusion Engine` separating *Possible Candidates* from *Verified Survivors*.
-  - **Night Rescue Mode Controller:** Low-light trigger coordinating thermal + IR illumination (noting neither sees through solid concrete/thick walls), LiDAR navigation, reduced speed, and stationary motor-off acoustic/seismic sampling.
+  - **ML Terrain/Scene Adaptation & IMU Self-Stability:** 12-feature `RandomForestClassifier` (`ml_navigator_node.py`) classifying `open_corridor`, `room_junction`, `narrow_debris`, `blocked_passage`, live `/imu` pitch/roll self-stability monitor (`STABLE` / `CAUTION` / `UNSTABLE_TILT`), Night Rescue speed cap, `/sparkx/battery_level` telemetry, and dynamic Nav2 `/speed_limit`.
+  - **Hybrid Survivor & Landmark Perception:** `YOLOv8n` + OpenCV HSV + CLAHE low-light contrast enhancement (`NIGHT / CLAHE` toggle or automatic darkness trigger) + coherent `/scan` LiDAR beam localization into `/map`, hazard `severity` tags (`CRITICAL`/`INFO`), and multi-observation `candidate -> verified` tracking (`perception_node.py`, `semantic_memory.py`).
+  - **Mission Autonomy & Semantic Memory:** Hint clue resolution, persistent `~/sparkx_outputs/semantic_memory.json` + `final_map.yaml/.pgm`, zero-teleop `web_dashboard.py` (`http://localhost:8080`) with non-overlapping map pills, 10 FPS overlays, IMU/Night/Battery HUD, Night Mode toggle, timeline, and JSON export.
+- **Proposed Extensions (`RESQ-TERRA` Physical Hardware Roadmap — Not Active in Current Gazebo World):**
+  - **RESQ-TERRA** hybrid tracked chassis with 2 primary tracks, 2 articulated front flippers, adjustable rear support, rotating sensor head, and modular sensor bay (`Flipper Joint Controller`, active climb obstacle evaluator).
+  - **Additional Physical Sensors:** Thermal LWIR camera, microphone array (acoustic + optional DOA), surface-coupled seismic/vibration sensor (motor-off quiet windows), strictly supplementary CO2 sensor, and multi-modal physical `Sensor Fusion Engine` (noting thermal/IR cannot penetrate solid concrete or thick walls).
 
 ---
 

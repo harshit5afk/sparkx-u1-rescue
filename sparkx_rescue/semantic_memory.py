@@ -82,6 +82,11 @@ class SemanticMemory:
                 surv['y'] = round((surv['y'] * n + y) / (n + 1), 3)
                 surv['observations'] = n + 1
                 surv['confidence'] = round(max(surv['confidence'], confidence), 3)
+                mods = surv.setdefault('modalities', [surv.get('source', source), 'lidar_scan'])
+                if source not in mods:
+                    mods.append(source)
+                if surv['observations'] >= 2 or len(mods) >= 3:
+                    surv['verification'] = 'verified'
                 return surv['id'], False
 
         sid = f'survivor_{self._next_survivor_id}'
@@ -92,6 +97,9 @@ class SemanticMemory:
             'y': round(float(y), 3),
             'confidence': round(float(confidence), 3),
             'source': source,
+            'modalities': [source, 'lidar_scan'],
+            'severity': 'CRITICAL',
+            'verification': 'candidate',
             'observations': 1,
             'status': 'detected',
             'hint': None,
@@ -126,6 +134,7 @@ class SemanticMemory:
         for surv in self.survivors:
             if surv['id'] == survivor_id:
                 surv['status'] = 'rescued'
+                surv['verification'] = 'verified'
                 surv['rescued_at'] = round(time.time(), 2)
                 surv['hint'] = hint
                 break
