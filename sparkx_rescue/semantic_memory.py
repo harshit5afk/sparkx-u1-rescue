@@ -111,7 +111,12 @@ class SemanticMemory:
     def get_next_unrescued_survivor(self) -> Optional[Dict[str, Any]]:
         now = time.time()
         for surv in self.survivors:
-            if surv['status'] == 'detected' and now >= float(surv.get('cooldown_until', 0.0)):
+            confirmed_obs = surv.get('observations', 1) >= 2 or surv.get('source') == 'yolo'
+            if (
+                surv['status'] == 'detected'
+                and confirmed_obs
+                and now >= float(surv.get('cooldown_until', 0.0))
+            ):
                 return surv
         return None
 
@@ -221,3 +226,33 @@ class SemanticMemory:
         with open(path, 'w', encoding='utf-8') as f:
             json.dump(self.to_dict(), f, indent=2)
         return path
+
+    def load(self, output_dir: str, filename: str = 'semantic_memory.json') -> bool:
+        """Restore persisted landmarks, survivors, clues, routes, and events from disk."""
+        path = os.path.join(output_dir, filename)
+        if not os.path.exists(path):
+            return False
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return False
+            self.rescue_base = data.get('rescue_base', self.rescue_base)
+            self.landmarks = dict(data.get('landmarks') or {})
+            self.survivors = list(data.get('survivors') or [])
+            self.pending_clues = list(data.get('pending_clues') or [])
+            self.blocked_routes = list(data.get('blocked_routes') or [])
+            self.explored_waypoints = list(data.get('explored_waypoints') or [])
+            self.events = list(data.get('events') or [])
+            max_id = 0
+            for surv in self.survivors:
+                sid = str(surv.get('id', ''))
+                if sid.startswith('survivor_'):
+                    try:
+                        max_id = max(max_id, int(sid.split('_', 1)[1]))
+                    except ValueError:
+                        pass
+            self._next_survivor_id = max(1, max_id + 1)
+            return True
+        except Exception:
+            return False

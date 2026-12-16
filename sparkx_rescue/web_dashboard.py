@@ -369,25 +369,29 @@ async function refresh() {
     updateSteps(st, mem);
     drawMap(d);
 
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+
     const evs = (mem.events || []).slice().reverse().map(e =>
-      `<div class="ev"><b>${e.elapsed_sec}s</b>${e.text}</div>`
+      `<div class="ev"><b>${esc(e.elapsed_sec)}s</b>${esc(e.text)}</div>`
     ).join('');
     if (evs) document.getElementById('timeline').innerHTML = evs;
 
     const survRows = (mem.survivors || []).map(s => {
       const ver = s.verification || ((s.observations || 1) >= 2 || s.status === 'rescued' ? 'verified' : 'candidate');
       const mods = (s.modalities || [s.source || 'cv']).join('+');
-      return `<tr><td>${s.id}</td><td>(${s.x}, ${s.y})</td><td>${s.status} <small style="color:#94a3b8;">(${ver}, ${mods})</small></td><td>${s.confidence}</td><td>${s.hint ? s.hint.text : '-'}</td></tr>`;
+      return `<tr><td>${esc(s.id)}</td><td>(${esc(s.x)}, ${esc(s.y)})</td><td>${esc(s.status)} <small style="color:#94a3b8;">(${esc(ver)}, ${esc(mods)})</small></td><td>${esc(s.confidence)}</td><td>${esc(s.hint ? s.hint.text : '-')}</td></tr>`;
     }).join('');
     document.getElementById('tSurv').innerHTML = survRows || '<tr><td colspan="5">None yet</td></tr>';
 
     const lmRows = Object.values(mem.landmarks || {}).map(l =>
-      `<tr><td>${l.label}</td><td>(${l.x}, ${l.y})</td><td>${l.observations}</td><td>${l.source}</td></tr>`
+      `<tr><td>${esc(l.label)}</td><td>(${esc(l.x)}, ${esc(l.y)})</td><td>${esc(l.observations)}</td><td>${esc(l.source)}</td></tr>`
     ).join('');
     document.getElementById('tLm').innerHTML = lmRows || '<tr><td colspan="4">None yet</td></tr>';
 
     const clues = (mem.pending_clues || []).map(c =>
-      `<div>• <b>${c.landmark}</b> (${c.relation}): "${c.text}" — <i>${c.resolved ? 'resolved' : 'pending'}</i></div>`
+      `<div>• <b>${esc(c.landmark)}</b> (${esc(c.relation)}): "${esc(c.text)}" — <i>${c.resolved ? 'resolved' : 'pending'}</i></div>`
     ).join('');
     document.getElementById('clueBox').innerHTML = clues ? ('<b>Clues:</b>' + clues) : '';
   } catch (e) {}
@@ -422,9 +426,11 @@ class WebDashboardNode(Node):
 
     def __init__(self) -> None:
         super().__init__('web_dashboard')
+        self.declare_parameter('host', '127.0.0.1')
         self.declare_parameter('port', 8080)
         self.declare_parameter('output_dir', os.path.expanduser('~/sparkx_outputs'))
 
+        self.host = str(self.get_parameter('host').get_parameter_value().string_value).strip() or '127.0.0.1'
         self.port = int(self.get_parameter('port').get_parameter_value().integer_value)
         self.output_dir = os.path.expanduser(
             self.get_parameter('output_dir').get_parameter_value().string_value
@@ -461,11 +467,21 @@ class WebDashboardNode(Node):
                 return
 
             def _read_json_body(self) -> Dict[str, Any]:
-                length = int(self.headers.get('Content-Length', '0'))
+                length = min(8192, max(0, int(self.headers.get('Content-Length', '0'))))
                 if length <= 0:
                     return {}
                 raw = self.rfile.read(length)
-                return json.loads(raw.decode('utf-8'))
+                try:
+                    data = json.loads(raw.decode('utf-8'))
+                    return data if isinstance(data, dict) else {}
+                except Exception:
+                    return {}
+
+            def _is_local_origin(self) -> bool:
+                origin = self.headers.get('Origin', '')
+                if not origin:
+                    return True
+                return origin.startswith('http://localhost') or origin.startswith('http://127.0.0.1')
 
             def do_GET(self):
                 path = self.path.split('?')[0]
@@ -549,6 +565,10 @@ class WebDashboardNode(Node):
                     self.end_headers()
 
             def do_POST(self):
+                if not self._is_local_origin():
+                    self.send_response(403)
+                    self.end_headers()
+                    return
                 if self.path == '/api/return_to_base':
                     msg = Bool()
                     msg.data = True
@@ -579,10 +599,10 @@ class WebDashboardNode(Node):
             daemon_threads = True
             allow_reuse_address = True
 
-        self.server = ReusableServer(('0.0.0.0', self.port), Handler)
+        self.server = ReusableServer((self.host, self.port), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.get_logger().info(f'WebDashboard live at http://localhost:{self.port}')
+        self.get_logger().info(f'WebDashboard live at http://{self.host}:{self.port}')
 
     def _get_robot_pose(self) -> Optional[Dict[str, float]]:
         for frame in ('base_footprint', 'base_link'):

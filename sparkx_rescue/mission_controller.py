@@ -35,10 +35,11 @@ class MissionController(Node):
         self.declare_parameter('output_dir', os.path.expanduser('~/sparkx_outputs'))
         self.declare_parameter('approach_standoff_m', 0.95)
         self.declare_parameter('assist_distance_m', 1.35)
-        self.declare_parameter('mission_timeout_sec', 720.0)
+        self.declare_parameter('mission_timeout_sec', 900.0)
         self.declare_parameter('min_explore_sec', 60.0)
         self.declare_parameter('explore_stagnant_sec', 90.0)
         self.declare_parameter('auto_start', False)
+        self.declare_parameter('resume_memory', False)
 
         self.output_dir = os.path.expanduser(
             self.get_parameter('output_dir').get_parameter_value().string_value
@@ -49,8 +50,11 @@ class MissionController(Node):
         self.min_explore_sec = self.get_parameter('min_explore_sec').get_parameter_value().double_value
         self.explore_stagnant_sec = self.get_parameter('explore_stagnant_sec').get_parameter_value().double_value
         self.auto_start = self.get_parameter('auto_start').get_parameter_value().bool_value
+        resume_memory = self.get_parameter('resume_memory').get_parameter_value().bool_value
 
         self.memory = SemanticMemory()
+        if resume_memory and self.memory.load(self.output_dir, 'semantic_memory.json'):
+            self.get_logger().info('Restored previous semantic_memory.json state.')
         self.rescue_iface = RescueInterfaceAdapter(self)
 
         self.tf_buffer = Buffer()
@@ -69,9 +73,12 @@ class MissionController(Node):
         self.create_subscription(String, '/sparkx/mission_command', self._command_cb, 10)
 
         self.state: str = 'INIT'
+        self.paused_from_state: Optional[str] = None
+        self.pause_started_wall: Optional[float] = None
         self.mission_started: bool = self.auto_start
         self.start_wall: float = time.monotonic()
         self.completed_elapsed_sec: Optional[float] = None
+        self.logged_survivor_ids: set = set()
         self.state_entered_wall: float = time.monotonic()
         self.blocked_since_wall: Optional[float] = None
         self.last_motion_wall: float = time.monotonic()
@@ -158,9 +165,12 @@ class MissionController(Node):
                 continue
             if cat == 'survivor':
                 sid, is_new = self.memory.record_survivor(float(mx), float(my), conf, source)
-                if is_new:
-                    self.get_logger().info(f'New survivor detected: {sid} at ({mx:.2f}, {my:.2f}) via {source}')
-                    self._log_event(f'Detected {sid} at ({mx:.2f}, {my:.2f}) via {source} (conf {conf:.2f})')
+                surv_obj = next((s for s in self.memory.survivors if s['id'] == sid), None)
+                if surv_obj is not None and sid not in self.logged_survivor_ids:
+                    if surv_obj.get('observations', 1) >= 2 or source == 'yolo':
+                        self.logged_survivor_ids.add(sid)
+                        self.get_logger().info(f'Verified survivor candidate: {sid} at ({mx:.2f}, {my:.2f}) via {source}')
+                        self._log_event(f'Detected {sid} at ({mx:.2f}, {my:.2f}) via {source} (conf {conf:.2f})')
             else:
                 if source == 'yolo' and any(
                     math.hypot(float(mx) - s['x'], float(my) - s['y']) <= 1.2
@@ -278,13 +288,31 @@ class MissionController(Node):
                 self._set_explore(True)
                 self._set_state('EXPLORE')
         elif cmd == 'pause':
-            if self.state not in ('INIT', 'READY', 'MISSION_COMPLETE', 'MISSION_INCOMPLETE'):
+            if self.state not in ('INIT', 'READY', 'PAUSED', 'MISSION_COMPLETE', 'MISSION_INCOMPLETE'):
+                self.paused_from_state = self.state
+                self.pause_started_wall = now
                 self._set_explore(False)
                 self._cancel_nav_goal()
                 self._stop_robot()
+                self._log_event(f'Mission paused (saved state: {self.paused_from_state})')
                 self._set_state('PAUSED')
         elif cmd == 'resume':
-            if self.state in ('PAUSED', 'READY'):
+            if self.state == 'PAUSED':
+                if self.pause_started_wall is not None:
+                    paused_dur = max(0.0, now - self.pause_started_wall)
+                    self.start_wall += paused_dur
+                    self.state_entered_wall += paused_dur
+                    self.last_motion_wall += paused_dur
+                    self.pause_started_wall = None
+                target_state = self.paused_from_state or 'EXPLORE'
+                self.paused_from_state = None
+                self.nav_in_flight = False
+                self.nav_result_status = None
+                self._stop_robot()
+                self._set_explore(target_state == 'EXPLORE')
+                self._log_event(f'Mission resumed -> {target_state}')
+                self._set_state(target_state)
+            elif self.state == 'READY':
                 if not self.mission_started:
                     self.start_wall = now
                     self.mission_started = True
@@ -447,10 +475,12 @@ class MissionController(Node):
             self._save_final_outputs()
             return
 
-        # Global timeout / forced return check (grant +60s grace if actively rescuing)
-        timed_out = self.mission_started and (now - self.start_wall >= self.mission_timeout) and (
+        # Global timeout / forced return check (+60s rescue grace, +90s unresolved clue grace)
+        has_pending_clues = any(not c.get('resolved') for c in self.memory.pending_clues)
+        eff_timeout = self.mission_timeout + (90.0 if has_pending_clues else 0.0)
+        timed_out = self.mission_started and (now - self.start_wall >= eff_timeout) and (
             self.state not in ('APPROACH_SURVIVOR', 'CONFIRM_RESCUE')
-            or (now - self.start_wall >= self.mission_timeout + 60.0)
+            or (now - self.start_wall >= eff_timeout + 60.0)
         )
         if (self.force_return or timed_out) and self.state not in (
             'RETURN_TO_BASE', 'MISSION_COMPLETE', 'MISSION_INCOMPLETE', 'CONFIRM_RESCUE'
@@ -708,8 +738,11 @@ class MissionController(Node):
                         self._set_explore(True)
                         self._set_state('EXPLORE')
                 else:
-                    self.get_logger().warn(f"Rescue rejected for {self.active_survivor['id']}; filtering false/distant target and resuming exploration.")
-                    self.memory.reject_false_survivor(self.active_survivor['id'])
+                    rej_id = self.active_survivor['id']
+                    self.get_logger().warn(f"Rescue rejected for {rej_id}; filtering false/distant target and resuming exploration.")
+                    self.memory.reject_false_survivor(rej_id)
+                    if rej_id in self.logged_survivor_ids:
+                        self._log_event(f'Cleared unconfirmed candidate {rej_id}')
                     self.active_survivor = None
                     self._set_explore(True)
                     self._set_state('EXPLORE')
