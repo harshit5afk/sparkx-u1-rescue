@@ -211,9 +211,9 @@ class MissionController(Node):
         unknown = (grid == -1).astype(np.uint8)
         occ = (grid > 50).astype(np.uint8)
 
-        # Close 1-pixel radial LiDAR gaps inside scanned free space without crossing walls
-        k3 = np.ones((3, 3), dtype=np.uint8)
-        free_closed = cv2.morphologyEx(free, cv2.MORPH_CLOSE, k3) & (occ == 0)
+        # Close 1-4 pixel radial LiDAR gaps inside scanned free space without crossing walls
+        k5 = np.ones((5, 5), dtype=np.uint8)
+        free_closed = cv2.morphologyEx(free, cv2.MORPH_CLOSE, k5) & (occ == 0)
 
         k4 = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.uint8)
         unk_adj = cv2.dilate(unknown, k4, iterations=1)
@@ -461,6 +461,7 @@ class MissionController(Node):
                 self.active_survivor = surv
                 self.approach_angle_idx = 0
                 self.nav_in_flight = False
+                self.nav_result_status = None
                 self._set_state('APPROACH_SURVIVOR')
                 return
 
@@ -471,6 +472,7 @@ class MissionController(Node):
                 self.active_clue = clue_match
                 self.approach_angle_idx = 0
                 self.nav_in_flight = False
+                self.nav_result_status = None
                 self._set_state('NAVIGATE_CLUE')
                 return
 
@@ -502,6 +504,7 @@ class MissionController(Node):
                 self.last_unstuck_wall = now
                 self.unstuck_attempts += 1
                 self.nav_in_flight = False
+                self.nav_result_status = None
                 self._set_state('NUDGE_EXPLORE')
                 return
 
@@ -546,6 +549,7 @@ class MissionController(Node):
                 next_pt = self._find_safe_frontier(pose[0], pose[1])
                 if next_pt is not None:
                     self.active_frontier = next_pt
+                    self.state_entered_wall = now
                     self.nav_in_flight = False
                     self.nav_result_status = None
                 else:
@@ -594,8 +598,14 @@ class MissionController(Node):
             if not self.nav_in_flight:
                 if self.nav_result_status is not None:
                     self.nav_result_status = None
-                    self._set_explore(True)
-                    self._set_state('EXPLORE')
+                    safe_pt = self._find_safe_frontier(pose[0], pose[1])
+                    if safe_pt is not None:
+                        self.active_frontier = safe_pt
+                        self.nav_in_flight = False
+                        self._set_state('FRONTIER_FALLBACK')
+                    else:
+                        self._set_explore(True)
+                        self._set_state('EXPLORE')
                     return
                 nudge_angles = [0.0, 50.0, -50.0, 120.0]
                 ang = pose[2] + math.radians(nudge_angles[(self.unstuck_attempts - 1) % len(nudge_angles)])
@@ -604,8 +614,14 @@ class MissionController(Node):
                 self._send_nav_goal(gx, gy, ang)
             elif now - self.state_entered_wall > 14.0:
                 self._cancel_nav_goal()
-                self._set_explore(True)
-                self._set_state('EXPLORE')
+                safe_pt = self._find_safe_frontier(pose[0], pose[1])
+                if safe_pt is not None:
+                    self.active_frontier = safe_pt
+                    self.nav_in_flight = False
+                    self._set_state('FRONTIER_FALLBACK')
+                else:
+                    self._set_explore(True)
+                    self._set_state('EXPLORE')
             return
 
         if self.state == 'APPROACH_SURVIVOR':
