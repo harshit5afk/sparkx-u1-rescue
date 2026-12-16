@@ -211,27 +211,31 @@ class MissionController(Node):
         unknown = (grid == -1).astype(np.uint8)
         occ = (grid > 50).astype(np.uint8)
 
+        # Close 1-pixel radial LiDAR gaps inside scanned free space without crossing walls
+        k3 = np.ones((3, 3), dtype=np.uint8)
+        free_closed = cv2.morphologyEx(free, cv2.MORPH_CLOSE, k3) & (occ == 0)
+
         k4 = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.uint8)
         unk_adj = cv2.dilate(unknown, k4, iterations=1)
-        safe_rad = max(2, int(0.45 / max(res, 0.01)))
+        safe_rad = max(2, int(0.42 / max(res, 0.01)))
         occ_pad = cv2.dilate(occ, np.ones((2 * safe_rad + 1, 2 * safe_rad + 1), dtype=np.uint8))
 
-        frontier = (free == 1) & (unk_adj == 1) & (occ_pad == 0)
+        frontier = (free_closed == 1) & (unk_adj == 1) & (occ_pad == 0)
         num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(frontier.astype(np.uint8), connectivity=8)
 
         best_score = -1.0
         best_pt: Optional[Tuple[float, float]] = None
         for idx in range(1, num_labels):
             area = int(stats[idx, cv2.CC_STAT_AREA])
-            if area < 12:
+            if area < 5:
                 continue
             cx_px, cy_px = float(centroids[idx][0]), float(centroids[idx][1])
             wx = ox + (cx_px + 0.5) * res
             wy = oy + (cy_px + 0.5) * res
             dist = math.hypot(wx - rx, wy - ry)
-            if dist < 1.3:
+            if dist < 1.1:
                 continue
-            if any(math.hypot(wx - fx, wy - fy) < 1.4 for fx, fy in self.failed_frontiers):
+            if any(math.hypot(wx - fx, wy - fy) < 1.3 for fx, fy in self.failed_frontiers):
                 continue
             if self.memory.explored_waypoints:
                 min_visited = min(
@@ -239,7 +243,7 @@ class MissionController(Node):
                 )
             else:
                 min_visited = 2.0
-            if min_visited < 0.9:
+            if min_visited < 0.7:
                 continue
             score = (math.sqrt(area) * min(min_visited, 3.0)) / max(dist, 1.5)
             if score > best_score:
@@ -261,6 +265,7 @@ class MissionController(Node):
                     self.mission_started = True
                 self.completed_elapsed_sec = None
                 self.final_saved = False
+                self.explore_status_str = ''
                 self._stop_robot()
                 self.last_motion_wall = now
                 self._set_explore(True)
@@ -486,12 +491,12 @@ class MissionController(Node):
                     self._set_state('FRONTIER_FALLBACK')
                     return
 
-            # 4. Unstuck nudge if no frontier found yet but robot hasn't moved
+            # 4. Unstuck nudge if no frontier found yet or explore_lite stopped before moving
             if (
                 pose is not None
-                and now - self.last_motion_wall >= 18.0
-                and now - self.last_unstuck_wall >= 22.0
-                and self.unstuck_attempts < 3
+                and (now - self.last_motion_wall >= 14.0 or (explore_done and len(self.memory.explored_waypoints) < 6))
+                and now - self.last_unstuck_wall >= 18.0
+                and self.unstuck_attempts < 4
             ):
                 self._set_explore(False)
                 self.last_unstuck_wall = now
@@ -505,7 +510,8 @@ class MissionController(Node):
                 (now - self.start_wall >= self.min_explore_sec)
                 and (now - self.last_motion_wall >= self.explore_stagnant_sec)
             )
-            if explore_done or stagnant_done:
+            enough_explored = len(self.memory.explored_waypoints) >= 6 or (now - self.start_wall >= self.min_explore_sec)
+            if (explore_done and enough_explored) or stagnant_done:
                 self._set_explore(False)
                 self._set_state('RETURN_TO_BASE')
             return
