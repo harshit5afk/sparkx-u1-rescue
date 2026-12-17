@@ -22,7 +22,7 @@ DASHBOARD_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SparkX U1 — Autonomous Rescue Dashboard</title>
+  <title>Autonomous Disaster Rescue Monitor</title>
   <style>
     :root { --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444; }
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
@@ -58,9 +58,8 @@ DASHBOARD_HTML = """<!doctype html>
   </style>
 </head>
 <body>
-  <h1>SparkX U1 — Autonomous Disaster Rescue Monitor</h1>
-  <div class="sub">
-    <span>ROS 2 Humble + Gazebo | SLAM + Nav2 + OpenCV/YOLO + RandomForest ML + Semantic Memory</span>
+  <h1>Autonomous Disaster Rescue Monitor</h1>
+  <div class="sub" style="justify-content: flex-end;">
     <span style="color:#86efac;font-weight:700;">Manual Interventions: 0 (100% Autonomous)</span>
   </div>
   <div class="steps" id="stepsBar">
