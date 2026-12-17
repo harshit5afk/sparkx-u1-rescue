@@ -1,0 +1,679 @@
+diff --git a/sparkx_ws/src/sparkx_team/config/team.yaml b/sparkx_ws/src/sparkx_team/config/team.yaml
+index 060483d..7e668d1 100644
+--- a/sparkx_ws/src/sparkx_team/config/team.yaml
++++ b/sparkx_ws/src/sparkx_team/config/team.yaml
+@@ -26,7 +26,7 @@ sparkx_semantic_memory:
+ 
+ sparkx_mission:
+   ros__parameters:
+-    demo: true                    # the starter's demo: 3 m forward, back to base, end the mission. Set false once you have a strategy.
++    demo: false                   # use the team's trained survivor detector and frontier exploration
+ 
+ # ------------------------------------------------------------------------------------ localisation
+ ekf_filter_node:
+diff --git a/sparkx_ws/src/sparkx_team/models/README.md b/sparkx_ws/src/sparkx_team/models/README.md
+index 7f56d31..1068e51 100644
+--- a/sparkx_ws/src/sparkx_team/models/README.md
++++ b/sparkx_ws/src/sparkx_team/models/README.md
+@@ -10,3 +10,28 @@ Put the model you trained here. This folder is installed with the package and it
+ 
+ No pickles (`.pkl`, `.joblib`, `.pt`), no Python, no scripts, no executables, no sub-folders.
+ Check before you hand in: `python3 sparkx_ws/tools/model_selftest.py`.
++
++## Train the survivor classifier
++
++The team detector uses a linear OpenCV HOG/SVM classifier to filter person-shaped regions. Capture
++labelled practice-world frames (the ground-truth box camera is for practice only):
++
++```bash
++ros2 launch sparkx_sim sim.launch.py world:=practice_small_day gt_bbox_camera:=true
++ros2 run sparkx_bringup teleop
++ros2 run sparkx_bringup dataset_capture --ros-args -p out_dir:=~/sparkx_dataset -p every_n:=3
++```
++
++Capture survivors and non-survivors across different viewpoints and distances. From the repository
++root, train and install the model:
++
++```bash
++python3 train_survivor_model.py ~/sparkx_dataset \
++  sparkx_ws/src/sparkx_team/models/survivor_svm.yml
++python3 sparkx_ws/tools/model_selftest.py
++```
++
++Training happens offline; only `survivor_svm.yml` is included in the submission. The model
++classifies proposals from OpenCV's pedestrian-window generator, and its detections are consumed by
++the mission node to approach and report survivors. The held-out crop precision/recall printed by the
++trainer is not a substitute for testing in a fresh simulation world.
+diff --git a/sparkx_ws/src/sparkx_team/sparkx_team/memory.py b/sparkx_ws/src/sparkx_team/sparkx_team/memory.py
+index fd94dc8..58bbfd8 100644
+--- a/sparkx_ws/src/sparkx_team/sparkx_team/memory.py
++++ b/sparkx_ws/src/sparkx_team/sparkx_team/memory.py
+@@ -1,7 +1,7 @@
+ """TEAM FILE 2 of 4 - memory.py                                       (you may edit this file)
+ 
+-STARTER VERSION. This file shows the inputs and outputs of the memory node. It remembers every
+-detection as a separate object (no fusing) and cannot resolve a clue: both are yours to write.
++Team implementation: it fuses nearby detections into persistent semantic objects. Clue
++resolution remains a separate extension.
+ 
+ WHAT THIS FILE MUST DO
+     1. Semantic memory node: fuse repeated detections into persistent objects in the "map" frame,
+@@ -32,7 +32,7 @@ from vision_msgs.msg import Detection3DArray
+ 
+ from sparkx_interfaces.msg import SemanticMap, SemanticObject
+ 
+-MAX_OBJECTS = 200       # the starter does not fuse, so it must not grow without limit
++MAX_OBJECTS = 200
+ 
+ 
+ def resolve(hint, objects, start_heading_enu_rad):
+@@ -63,13 +63,32 @@ class SemanticMemory(Node):
+         self.get_logger().info('memory node ready (starter version: no fusing, no clue resolution)')
+ 
+     def on_detections(self, msg):
+-        """TODO: fuse. A real memory decides whether a detection is an object it already knows
+-        (same class, close by) and updates that record instead of adding a new one."""
++        """Fuse nearby detections so one survivor remains one persistent mission target."""
+         for det in msg.detections:
+-            if not det.results or len(self.objects) >= MAX_OBJECTS:
++            if not det.results:
+                 continue
+             h = det.results[0]
+             cls, _, rest = h.hypothesis.class_id.partition(':')
++            position = h.pose.pose.position
++            match = next(
++                (obj for obj in self.objects
++                 if obj.object_class == cls
++                 and (obj.label if cls in ('sign', 'marker') else obj.color) == rest
++                 and distance(obj.position, position) < (1.5 if cls == 'survivor' else 2.0)),
++                None,
++            )
++            if match is not None:
++                count = match.num_observations
++                match.position.x = (match.position.x * count + position.x) / (count + 1)
++                match.position.y = (match.position.y * count + position.y) / (count + 1)
++                match.position.z = (match.position.z * count + position.z) / (count + 1)
++                match.num_observations += 1
++                match.confidence = max(match.confidence, float(h.hypothesis.score))
++                if match.status == SemanticObject.STATUS_TENTATIVE and match.num_observations >= 2:
++                    match.status = SemanticObject.STATUS_CONFIRMED
++                continue
++            if len(self.objects) >= MAX_OBJECTS:
++                continue
+             o = SemanticObject()
+             o.id = f'{cls}_{len(self.objects) + 1}'
+             o.object_class = cls
+@@ -77,7 +96,7 @@ class SemanticMemory(Node):
+                 o.label = rest                       # sign text or marker number
+             else:
+                 o.color = rest
+-            o.position = h.pose.pose.position
++            o.position = position
+             o.confidence = float(h.hypothesis.score)
+             o.num_observations = 1
+             o.status = SemanticObject.STATUS_TENTATIVE
+diff --git a/sparkx_ws/src/sparkx_team/sparkx_team/mission.py b/sparkx_ws/src/sparkx_team/sparkx_team/mission.py
+index 0a2ece4..ca2984f 100644
+--- a/sparkx_ws/src/sparkx_team/sparkx_team/mission.py
++++ b/sparkx_ws/src/sparkx_team/sparkx_team/mission.py
+@@ -1,7 +1,7 @@
+ """TEAM FILE 3 of 4 - mission.py                                      (you may edit this file)
+ 
+-STARTER VERSION. This file shows every call a mission node needs and contains NO strategy: the
+-rover does not explore, does not look for anybody and does not follow clues. That part is yours.
++Team implementation: explores map frontiers, approaches confirmed model detections, reports
++survivors, and reserves the final two minutes to return to base.
+ 
+ WHAT THIS NODE MUST DO
+     Decide what the rover does next: where to explore, when to approach a survivor, how to follow
+@@ -37,11 +37,12 @@ RULES YOUR DECISIONS HAVE TO RESPECT (docs/RULES.md has all of them)
+     * IDLE LIMIT: every full 60 s in which the rover does not move 0.5 m costs 10.
+     * The run ends at the time limit. The return bonus needs EndMission called inside the base zone.
+ 
+-WHAT THE DEMO BELOW DOES (parameter `demo: true` in team.yaml)
++WHAT THE DEMO BELOW DOES (optional parameter `demo: true` in team.yaml)
+     waits for RUNNING -> asks the referee for the mission limits -> drives 3 m forward with Nav2 ->
+     drives back to the start -> submits its (empty) record -> ends the mission inside the base zone.
+     It never calls report_survivor, because it has not found anybody. Replace `decide()`.
+ """
++import json
+ import math
+ 
+ import rclpy
+@@ -53,6 +54,7 @@ from nav_msgs.msg import OccupancyGrid
+ from rclpy.action import ActionClient
+ from rclpy.node import Node
+ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
++from std_msgs.msg import String
+ 
+ from sparkx_interfaces.msg import BehaviorState, ClueArray, ClueStatus, Hint, MissionEvent, MissionStatus, SemanticMap
+ from sparkx_interfaces.srv import EndMission, GetMissionInfo, ReportSurvivor, SubmitMissionRecord
+@@ -63,7 +65,7 @@ RUNNING = MissionStatus.RUNNING
+ class Mission(Node):
+     def __init__(self):
+         super().__init__('sparkx_mission')
+-        self.demo = self.declare_parameter('demo', True).value
++        self.demo = self.declare_parameter('demo', False).value
+         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+ 
+         # ---- what the referee tells you
+@@ -90,6 +92,7 @@ class Mission(Node):
+         # ---- what you send
+         self.pub_state = self.create_publisher(BehaviorState, '/team/behavior_state', 5)
+         self.pub_clues = self.create_publisher(ClueArray, '/team/clues', 5)
++        self.pub_memory_update = self.create_publisher(String, '/team/memory/update', 5)
+         self.pub_cmd = self.create_publisher(Twist, '/cmd_vel', 5)
+         self.nav = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+         self.nav_handle = None      # goal handle of the navigation goal that is running
+@@ -97,8 +100,15 @@ class Mission(Node):
+ 
+         self.state, self.detail, self.target = 'WAIT_START', '', (0.0, 0.0)
+         self.busy = False           # a referee call is on its way; wait for its answer before deciding again
++        self.active_object = None
++        self.report_position = None
++        self.dwell_started = None
++        self.rescue_order = []
++        self.search_goal = None
++        self.visited_frontiers = []
++        self.attempted_objects = set()
+         self.create_timer(0.5, self.step)
+-        self.get_logger().info('mission node ready (starter version: no strategy inside)')
++        self.get_logger().info('mission node ready')
+ 
+     # ------------------------------------------------------------------ referee -> you
+     def on_status(self, msg):
+@@ -156,7 +166,22 @@ class Mission(Node):
+         # also for "view blocked" and "position off", ALREADY_RESCUED, RATE_LIMITED ...), res.survivor_id,
+         # res.score_delta, res.hints (the clues this rescue released; they also arrive in on_hint)
+         self.get_logger().info(f'report answered: {res.message} ({res.score_delta:+d})')
+-        # TODO: remember the rescue, or decide what to do about a rejection
++        if self.active_object is not None:
++            status = 'RESCUED' if res.success else 'REJECTED'
++            self.attempted_objects.add(self.active_object.id)
++            update = String()
++            update.data = json.dumps({
++                'id': self.active_object.id,
++                'status': status,
++                'survivor_id': res.survivor_id,
++            })
++            self.pub_memory_update.publish(update)
++            if res.success:
++                self.rescue_order.append(res.survivor_id)
++        self.active_object = None
++        self.report_position = None
++        self.dwell_started = None
++        self.set_state('SEARCH', 'looking for the next survivor')
+ 
+     def submit_record(self):
+         """Hand in the map, the semantic memory and the clue log. The last submission counts."""
+@@ -165,7 +190,7 @@ class Mission(Node):
+             req.map = self.grid
+         req.objects = self.objects
+         req.clues = self.clue_statuses()
+-        req.rescue_order = []       # TODO: referee survivor ids in the order you rescued them
++        req.rescue_order = self.rescue_order
+         self.busy = True
+         self.cli_submit.call_async(req).add_done_callback(self._on_simple_answer)
+ 
+@@ -253,16 +278,162 @@ class Mission(Node):
+         self.status.remaining_s, self.info.
+ 
+         What is below is only the demo described at the top of this file."""
+-        if not self.demo:
+-            self.set_state('IDLE', 'no strategy implemented')
++        if self.demo:
++            self._demo_step()
+             return
++        if self.info is not None and self.status.remaining_s <= 120 and self.state not in ('RETURN', 'SUBMIT', 'DONE'):
++            self.cancel_navigation()
++            self.nav_result = None
++            self.active_object = None
++            self.search_goal = None
++            self.set_state('RETURN', 'time reserved to return to base')
++        if self.state == 'WAIT_START':
++            if self.info is None:
++                return self.ask_info()
++            self.set_state('SEARCH', 'scanning for model detections')
++        if self.state == 'SEARCH':
++            target = self._next_survivor()
++            if target is not None:
++                self.cancel_navigation()
++                self.nav_result = None
++                self.search_goal = None
++                self.active_object = target
++                self.report_position = (target.position.x, target.position.y)
++                pose = self.pose()
++                if pose is None:
++                    return
++                dx, dy = target.position.x - pose[0], target.position.y - pose[1]
++                distance = math.hypot(dx, dy)
++                yaw = math.atan2(dy, dx)
++                stand_off = max(0.0, distance - 1.7)
++                goal_x = target.position.x - (dx / max(distance, 1e-6)) * stand_off
++                goal_y = target.position.y - (dy / max(distance, 1e-6)) * stand_off
++                if distance <= 1.7:
++                    goal_x, goal_y = pose[0], pose[1]
++                self.set_state('APPROACH', f'approaching {target.id}')
++                self.go_to(goal_x, goal_y, yaw)
++                return
++            if self.search_goal is not None:
++                if self.nav_result is None:
++                    return
++                self.visited_frontiers.append(self.search_goal)
++                self.search_goal = None
++                self.nav_result, self.nav_handle = None, None
++            frontier = self._next_frontier()
++            if frontier is None:
++                self.drive(0.0, 0.25)
++                return
++            self.search_goal = frontier
++            self.set_state('SEARCH', 'navigating to an unexplored map frontier')
++            self.go_to(frontier[0], frontier[1], 0.0)
++        elif self.state == 'APPROACH':
++            if self.nav_result is False:
++                if self.nav.server_is_ready():
++                    self._mark_active('UNREACHABLE')
++                    self.attempted_objects.add(self.active_object.id)
++                self.active_object = None
++                self.set_state('SEARCH', 'navigation to survivor failed')
++            elif self.nav_result:
++                self.nav_result = None
++                self.dwell_started = self.get_clock().now()
++                self.set_state('DWELL', 'stopped before rescue report')
++        elif self.state == 'DWELL':
++            self.drive(0.0, 0.0)
++            elapsed = (self.get_clock().now() - self.dwell_started).nanoseconds / 1e9
++            if elapsed >= self.info.stop_dwell_s:
++                self.set_state('REPORT', 'confirming survivor')
++                x, y = self.report_position
++                self.report_survivor(x, y, confidence=self.active_object.confidence,
++                                     source='trained_hog_svm')
++        elif self.state == 'RETURN':
++            pose = self.pose()
++            if pose is None:
++                return
++            if self.nav_result is None and self.nav_handle is None:
++                self.go_to(0.0, 0.0, math.pi)
++            elif self.nav_result is False:
++                self.nav_result = None
++                self.go_to(0.0, 0.0, math.pi)
++            elif self.nav_result:
++                self.nav_result = None
++                self.set_state('SUBMIT', 'handing in the mission record')
++                self.submit_record()
++        elif self.state == 'SUBMIT':
++            self.set_state('DONE', 'ending the mission')
++            self.end_mission('COMPLETED')
++
++    def _next_survivor(self):
++        pose = self.pose()
++        if pose is None:
++            return None
++        candidates = [
++            obj for obj in self.objects
++            if obj.object_class == 'survivor'
++            and obj.status not in ('RESCUED', 'REJECTED', 'UNREACHABLE')
++            and obj.id not in self.attempted_objects
++            and obj.num_observations >= 2
++            and obj.confidence >= 0.7
++        ]
++        return min(candidates, key=lambda obj: math.hypot(obj.position.x - pose[0], obj.position.y - pose[1]),
++                   default=None)
++
++    def _next_frontier(self):
++        if self.grid is None or not self.grid.data:
++            return None
++        pose = self.pose()
++        if pose is None:
++            return None
++        width, height = self.grid.info.width, self.grid.info.height
++        data = self.grid.data
++        resolution = self.grid.info.resolution
++        origin = self.grid.info.origin
++        q = origin.orientation
++        origin_yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
++        best, best_score = None, 0.0
++        for row in range(2, height - 2, 8):
++            for col in range(2, width - 2, 8):
++                index = row * width + col
++                if data[index] < 0 or data[index] > 20:
++                    continue
++                unknown = 0
++                for dy in (-1, 0, 1):
++                    for dx in (-1, 0, 1):
++                        if dx == 0 and dy == 0:
++                            continue
++                        if data[(row + dy) * width + col + dx] < 0:
++                            unknown += 1
++                if unknown < 2:
++                    continue
++                local_x, local_y = (col + 0.5) * resolution, (row + 0.5) * resolution
++                x = origin.position.x + math.cos(origin_yaw) * local_x - math.sin(origin_yaw) * local_y
++                y = origin.position.y + math.sin(origin_yaw) * local_x + math.cos(origin_yaw) * local_y
++                if any(math.hypot(x - vx, y - vy) < 2.0 for vx, vy in self.visited_frontiers):
++                    continue
++                distance = math.hypot(x - pose[0], y - pose[1])
++                score = unknown / (distance + 1.5)
++                if score > best_score:
++                    best, best_score = (x, y), score
++        return best
++
++    def _mark_active(self, status, survivor_id=''):
++        if self.active_object is None:
++            return
++        update = String()
++        update.data = json.dumps({
++            'id': self.active_object.id,
++            'status': status,
++            'survivor_id': survivor_id,
++        })
++        self.pub_memory_update.publish(update)
++
++    def _demo_step(self):
+         if self.state == 'WAIT_START':
+             if self.info is None:
+                 return self.ask_info()
+             self.set_state('DEMO_OUT', 'driving 3 m forward')
+             self.go_to(3.0, 0.0)
+         elif self.state == 'DEMO_OUT':
+-            if self.nav_result is False:     # refused or failed: send the goal again
++            if self.nav_result is False:
+                 self.go_to(3.0, 0.0)
+             elif self.nav_result:
+                 self.set_state('RETURN_TO_BASE', 'driving back to the start')
+@@ -273,9 +444,6 @@ class Mission(Node):
+             elif self.nav_result:
+                 self.set_state('SUBMIT', 'handing in the record')
+                 self.submit_record()
+-        elif self.state == 'SUBMIT':
+-            self.set_state('DONE', 'ending the mission')
+-            self.end_mission('COMPLETED')
+ 
+ 
+ def main():
+diff --git a/sparkx_ws/src/sparkx_team/sparkx_team/perception.py b/sparkx_ws/src/sparkx_team/sparkx_team/perception.py
+index 4eb6382..978ebe4 100644
+--- a/sparkx_ws/src/sparkx_team/sparkx_team/perception.py
++++ b/sparkx_ws/src/sparkx_team/sparkx_team/perception.py
+@@ -1,8 +1,7 @@
+ """TEAM FILE 1 of 4 - perception.py                                   (you may edit this file)
+ 
+-STARTER VERSION. This file shows how to read every sensor and how to publish a detection. It
+-detects NOTHING: `detect()` returns an empty list. Finding people, fires, markers and landmarks
+-is yours to write, and this is where your trained model runs.
++Team implementation: proposes pedestrian-shaped RGB regions, classifies them with the team's
++trained HOG/SVM model, and places accepted survivor detections in the map frame.
+ 
+ WHAT THIS NODE MUST DO
+     Turn the rover's sensors into detections of survivors, hazards, numbered markers and landmarks.
+@@ -32,6 +31,8 @@ WHERE YOUR TRAINED MODEL GOES
+     `model_dir` parameter; load them in `load_team_model()`. Formats the evaluation can open: RULES.md
+     section 6 (plain numbers for numpy, a cv2.ml model, or ONNX). A small classifier is recommended.
+ """
++import os
++
+ import cv2
+ import numpy as np
+ import rclpy
+@@ -49,6 +50,8 @@ class Perception(Node):
+         self.bridge = CvBridge()
+         self.model_dir = self.declare_parameter('model_dir', '').value
+         self.model = self.load_team_model()
++        self.hog = cv2.HOGDescriptor()
++        self.hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+ 
+         # ---- latest sensor data (None until the first message arrives)
+         self.thermal_k = None       # float32 image, kelvin
+@@ -70,12 +73,22 @@ class Perception(Node):
+         self.pub = self.create_publisher(Detection3DArray, '/perception/detections', 10)
+         self.pub_snap = self.create_publisher(CompressedImage, '/perception/snapshot', 2)
+         self.create_timer(1.0 / self.declare_parameter('rate_hz', 5.0).value, self.process)
+-        self.get_logger().info('perception node ready (starter version: detects nothing)')
++        self.get_logger().info('perception node ready (trained survivor classifier)')
+ 
+     # ------------------------------------------------------------------ your trained model
+     def load_team_model(self):
+-        """TODO: load the model you trained from self.model_dir and return it."""
+-        return None
++        """Load the team's trained crop classifier, if one has been trained and installed."""
++        path = os.path.join(self.model_dir, 'survivor_svm.yml')
++        if not os.path.isfile(path):
++            self.get_logger().warning(
++                f'trained survivor model not found at {path}; survivor detections are disabled'
++            )
++            return None
++        model = cv2.ml.SVM_load(path)
++        if model is None or model.empty() or not model.isTrained():
++            raise RuntimeError(f'trained survivor model is invalid: {path}')
++        self.get_logger().info(f'loaded trained survivor classifier: {path}')
++        return model
+ 
+     # ------------------------------------------------------------------ sensors
+     def on_thermal(self, msg):
+@@ -114,15 +127,90 @@ class Perception(Node):
+ 
+     # ------------------------------------------------------------------ detecting
+     def detect(self):
+-        """YOUR PERCEPTION GOES HERE. Return a list of (class_id, (x, y, z) in the map frame, score).
+-
+-        Example of ONE finished detection, to show the format:
+-            return [('survivor', (12.4, -3.1, 0.3), 0.9)]
+-        class_id: 'survivor', 'fire', 'marker:17', 'water_tank:red', 'sign:PHARMACY', ...
+-
+-        Inputs: self.thermal_k, self.rgb, self.depth_m, self.K_thermal, self.K_rgb, self.model,
+-        and self.pixel_to_map() to place something you found in the image on the map."""
+-        return []
++        """Propose pedestrian-shaped regions, classify them with the team's trained SVM, and map them."""
++        if self.model is None or self.K_rgb is None or self.depth_m is None:
++            return []
++
++        bgr = cv2.cvtColor(self.rgb, cv2.COLOR_RGB2BGR)
++        boxes, _ = self.hog.detectMultiScale(
++            bgr, hitThreshold=0.0, winStride=(8, 8), padding=(8, 8), scale=1.05
++        )
++        candidates = []
++        image_h, image_w = bgr.shape[:2]
++        for x, y, w, h in boxes:
++            if h < 64 or w < 20 or w > h:
++                continue
++            x0, y0 = max(0, x), max(0, y)
++            x1, y1 = min(image_w, x + w), min(image_h, y + h)
++            patch = cv2.resize(bgr[y0:y1, x0:x1], (64, 128), interpolation=cv2.INTER_AREA)
++            descriptor = self.hog.compute(patch, (8, 8)).reshape(1, -1).astype(np.float32)
++            prediction = int(self.model.predict(descriptor)[1].ravel()[0])
++            if prediction != 1:
++                continue
++
++            # Use the lower half of the box for depth, avoiding invalid pixels around its silhouette.
++            xa, xb = max(0, x + w // 4), min(image_w, x + 3 * w // 4)
++            ya, yb = max(0, y + h // 2), min(image_h, y + h)
++            depth = self.depth_m[ya:yb, xa:xb]
++            depth = depth[np.isfinite(depth) & (depth >= 0.3) & (depth <= 12.0)]
++            if depth.size < 8:
++                continue
++            range_m = float(np.median(depth))
++            u, v = x + w / 2.0, y + h / 2.0
++            point = self.pixel_to_map(u, v, range_m, self.K_rgb, 'camera_color_optical_frame')
++            if point is None or not np.all(np.isfinite(point)):
++                continue
++            thermal_k = self._thermal_temperature_at(point)
++            if thermal_k is None or not 302.0 <= thermal_k <= 315.0:
++                continue
++            candidates.append((x, y, w, h, point, range_m))
++
++        # Suppress overlapping windows, preferring the nearer candidate.
++        candidates.sort(key=lambda item: item[5])
++        selected = []
++        for candidate in candidates:
++            x, y, w, h, point, _ = candidate
++            area = float(w * h)
++            if any(
++                max(0, min(x + w, sx + sw) - max(x, sx))
++                * max(0, min(y + h, sy + sh) - max(y, sy))
++                / (area + sw * sh) > 0.35
++                for sx, sy, sw, sh, _, _ in selected
++            ):
++                continue
++            selected.append(candidate)
++
++        return [('survivor', item[4], 0.8) for item in selected[:8]]
++
++    def _thermal_temperature_at(self, point):
++        if self.thermal_k is None or self.K_thermal is None:
++            return None
++        try:
++            t = self.tf.lookup_transform('map', 'thermal_optical_frame', rclpy.time.Time()).transform
++        except Exception:
++            return None
++        q = t.rotation
++        x, y, z, w = q.x, q.y, q.z, q.w
++        rotation = np.array([
++            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
++            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
++            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
++        ])
++        relative = np.asarray(point, dtype=np.float64) - np.array(
++            [t.translation.x, t.translation.y, t.translation.z]
++        )
++        camera_point = rotation.T @ relative
++        if camera_point[2] <= 0.0:
++            return None
++        u = int(round(self.K_thermal[0, 0] * camera_point[0] / camera_point[2] + self.K_thermal[0, 2]))
++        v = int(round(self.K_thermal[1, 1] * camera_point[1] / camera_point[2] + self.K_thermal[1, 2]))
++        y0, y1 = max(0, v - 2), min(self.thermal_k.shape[0], v + 3)
++        x0, x1 = max(0, u - 2), min(self.thermal_k.shape[1], u + 3)
++        if y0 == y1 or x0 == x1:
++            return None
++        sample = self.thermal_k[y0:y1, x0:x1]
++        sample = sample[np.isfinite(sample)]
++        return float(np.median(sample)) if sample.size else None
+ 
+     def process(self):
+         if self.thermal_k is None or self.rgb is None or self.depth_m is None:
+diff --git a/train_survivor_model.py b/train_survivor_model.py
+new file mode 100644
+index 0000000..28ed21e
+--- /dev/null
++++ b/train_survivor_model.py
+@@ -0,0 +1,121 @@
++#!/usr/bin/env python3
++"""Train the SparkX survivor HOG classifier from dataset_capture output.
++
++Usage:
++  python3 train_survivor_model.py ~/sparkx_dataset \
++      sparkx_ws/src/sparkx_team/models/survivor_svm.yml
++"""
++import argparse
++import os
++import random
++
++import cv2
++import numpy as np
++
++WINDOW = (64, 128)
++POSITIVE_CLASS = 0       # LABEL_IDS['survivor'] - 1
++NEGATIVE_CLASSES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
++
++
++def make_hog():
++    return cv2.HOGDescriptor(WINDOW, (16, 16), (8, 8), (8, 8), 9)
++
++
++def load_examples(dataset, hog):
++    images_dir = os.path.join(dataset, 'images')
++    labels_dir = os.path.join(dataset, 'labels')
++    examples = []
++    for label_name in sorted(os.listdir(labels_dir)):
++        if not label_name.endswith('.txt'):
++            continue
++        image_path = os.path.join(images_dir, label_name[:-4] + '.jpg')
++        image = cv2.imread(image_path)
++        if image is None:
++            continue
++        height, width = image.shape[:2]
++        with open(os.path.join(labels_dir, label_name), encoding='utf-8') as labels:
++            for line in labels:
++                parts = line.split()
++                if len(parts) != 5:
++                    continue
++                class_id = int(parts[0])
++                if class_id != POSITIVE_CLASS and class_id not in NEGATIVE_CLASSES:
++                    continue
++                cx, cy, box_w, box_h = map(float, parts[1:])
++                left = max(0, int((cx - box_w / 2) * width))
++                top = max(0, int((cy - box_h / 2) * height))
++                right = min(width, int((cx + box_w / 2) * width))
++                bottom = min(height, int((cy + box_h / 2) * height))
++                if right - left < 8 or bottom - top < 16:
++                    continue
++                crop = image[top:bottom, left:right]
++                crop = cv2.resize(crop, WINDOW, interpolation=cv2.INTER_AREA)
++                descriptor = hog.compute(crop, (8, 8)).reshape(-1)
++                examples.append((label_name, descriptor, 1 if class_id == POSITIVE_CLASS else -1))
++    return examples
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('dataset', help='directory created by dataset_capture')
++    parser.add_argument('output', help='output .yml file inside sparkx_team/models/')
++    parser.add_argument('--seed', type=int, default=17)
++    args = parser.parse_args()
++
++    hog = make_hog()
++    examples = load_examples(args.dataset, hog)
++    positives = sum(label == 1 for _, _, label in examples)
++    negatives = len(examples) - positives
++    if positives < 2 or negatives < 2:
++        raise SystemExit(
++            f'Need at least 2 survivor and 2 non-survivor crops; found {positives} and {negatives}. '
++            'Capture more varied examples first.'
++        )
++
++    # Split by image, not crop, so windows from one frame cannot leak across the split.
++    by_image = {}
++    for image_name, descriptor, label in examples:
++        by_image.setdefault(image_name, []).append((descriptor, label))
++    image_names = sorted(by_image)
++    if len(image_names) < 2:
++        raise SystemExit('Need labeled crops from at least 2 different frames for a held-out test.')
++    random.Random(args.seed).shuffle(image_names)
++    split = max(1, min(len(image_names) - 1, int(len(image_names) * 0.8)))
++    train_images, test_images = set(image_names[:split]), set(image_names[split:])
++
++    def rows(names):
++        samples = [(x, y) for name in names for x, y in by_image[name]]
++        return (np.asarray([x for x, _ in samples], dtype=np.float32),
++                np.asarray([y for _, y in samples], dtype=np.int32))
++
++    train_x, train_y = rows(train_images)
++    test_x, test_y = rows(test_images)
++    if len(set(train_y.tolist())) != 2:
++        raise SystemExit('Training split needs both survivor and non-survivor crops; collect more varied frames.')
++
++    model = cv2.ml.SVM_create()
++    model.setType(cv2.ml.SVM_C_SVC)
++    model.setKernel(cv2.ml.SVM_LINEAR)
++    model.setC(2.0)
++    model.setTermCriteria((cv2.TERM_CRITERIA_MAX_ITER | cv2.TERM_CRITERIA_EPS, 10000, 1e-6))
++    if not model.train(train_x, cv2.ml.ROW_SAMPLE, train_y):
++        raise SystemExit('OpenCV could not train the SVM.')
++
++    predictions = model.predict(test_x)[1].reshape(-1).astype(np.int32)
++    true_positive = int(np.sum((predictions == 1) & (test_y == 1)))
++    false_positive = int(np.sum((predictions == 1) & (test_y == -1)))
++    false_negative = int(np.sum((predictions == -1) & (test_y == 1)))
++    precision = true_positive / max(1, true_positive + false_positive)
++    recall = true_positive / max(1, true_positive + false_negative)
++
++    os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
++    model.save(args.output)
++    print(f'Saved {args.output}')
++    print(f'Examples: {len(train_y)} train, {len(test_y)} held-out; '
++          f'{positives} survivor and {negatives} negative crops total')
++    print(f'Held-out crop precision={precision:.3f}, recall={recall:.3f} '
++          '(validate again in a fresh simulation world)')
++
++
++if __name__ == '__main__':
++    main()

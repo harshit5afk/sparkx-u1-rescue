@@ -318,7 +318,7 @@ DASHBOARD_HTML = """<!doctype html>
     </div>
 
     <div class="card">
-      <div style="font-weight:600;margin-bottom:8px;">Live Robot Camera (10 FPS + YOLO/OpenCV Labels)</div>
+      <div style="font-weight:600;margin-bottom:8px;">Live Robot Camera (30 FPS + YOLO/OpenCV Labels)</div>
       <img id="cam" src="/stream.mjpg" alt="Waiting for camera stream..." />
     </div>
 
@@ -825,7 +825,7 @@ class WebDashboardNode(Node):
                                 self.wfile.write(f'Content-Length: {len(jpg)}\r\n\r\n'.encode('ascii'))
                                 self.wfile.write(jpg)
                                 self.wfile.write(b'\r\n')
-                            time.sleep(0.1)
+                            time.sleep(0.033)
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
                 else:
@@ -961,7 +961,7 @@ class WebDashboardNode(Node):
 
     def _img_cb(self, msg: Image) -> None:
         now = time.monotonic()
-        if now - self.last_encode_wall < 0.09:
+        if now - self.last_encode_wall < 0.033:
             return
         self.last_encode_wall = now
         try:
