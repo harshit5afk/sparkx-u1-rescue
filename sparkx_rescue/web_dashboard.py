@@ -17,6 +17,220 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
+LANDING_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Autonomous Disaster Rescue Monitor</title>
+  <style>
+    :root {
+      --bg: #020617;
+      --surface: rgba(15, 23, 42, 0.78);
+      --border: rgba(56, 189, 248, 0.18);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+      background:
+        radial-gradient(circle at 15% 15%, rgba(56, 189, 248, 0.16), transparent 42%),
+        radial-gradient(circle at 85% 20%, rgba(34, 197, 94, 0.12), transparent 40%),
+        linear-gradient(180deg, #020617 0%, #0b1224 100%);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      padding: 24px;
+    }
+    .grid-bg {
+      position: fixed; inset: 0; pointer-events: none; z-index: 0;
+      background-image:
+        linear-gradient(rgba(56, 189, 248, 0.04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(56, 189, 248, 0.04) 1px, transparent 1px);
+      background-size: 44px 44px;
+      mask-image: radial-gradient(circle at center, black 35%, transparent 90%);
+    }
+    .wrap { position: relative; z-index: 1; max-width: 1120px; width: 100%; margin: 0 auto; }
+    .topbar {
+      display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap; gap: 12px; margin-bottom: 42px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: 0.3px; }
+    .dot {
+      width: 10px; height: 10px; border-radius: 50%; background: var(--ok);
+      box-shadow: 0 0 12px var(--ok); animation: pulse 2s infinite;
+    }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--surface); border: 1px solid var(--border);
+      padding: 7px 14px; border-radius: 999px; font-size: 12px; color: var(--muted);
+      backdrop-filter: blur(10px);
+    }
+    .pill b { color: var(--text); }
+    .hero {
+      background: linear-gradient(135deg, rgba(15, 23, 42, 0.9), rgba(30, 41, 59, 0.72));
+      border: 1px solid rgba(56, 189, 248, 0.24);
+      border-radius: 20px; padding: 44px 36px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(14px);
+      margin-bottom: 26px;
+    }
+    .tag {
+      display: inline-block; padding: 5px 12px; border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14); color: var(--accent);
+      font-size: 12px; font-weight: 700; letter-spacing: 0.5px; margin-bottom: 16px;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    h1 {
+      margin: 0 0 14px 0; font-size: clamp(28px, 4.4vw, 46px); line-height: 1.12;
+      background: linear-gradient(90deg, #f8fafc, #7dd3fc 55%, #86efac);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .lead { margin: 0 0 28px 0; max-width: 720px; font-size: 16px; line-height: 1.6; color: #cbd5e1; }
+    .cta-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 13px 22px; border-radius: 10px; font-weight: 700; font-size: 14px;
+      text-decoration: none; border: none; cursor: pointer; transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      background: linear-gradient(135deg, #38bdf8, #0ea5e9); color: #020617;
+      box-shadow: 0 10px 28px rgba(56, 189, 248, 0.3);
+    }
+    .btn-go {
+      background: linear-gradient(135deg, #22c55e, #16a34a); color: #052e16;
+      box-shadow: 0 10px 28px rgba(34, 197, 94, 0.25);
+    }
+    .live-strip {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px; margin-top: 28px; padding-top: 22px;
+      border-top: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .stat { background: rgba(2, 6, 23, 0.55); padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(51, 65, 85, 0.7); }
+    .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .stat .v { font-size: 18px; font-weight: 700; margin-top: 4px; color: #f8fafc; }
+    .cards {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 14px; margin-bottom: 24px;
+    }
+    .fcard {
+      background: var(--surface); border: 1px solid rgba(51, 65, 85, 0.75);
+      border-radius: 14px; padding: 18px 20px; backdrop-filter: blur(8px);
+    }
+    .fcard h3 { margin: 0 0 6px 0; font-size: 15px; color: #e0f2fe; }
+    .fcard p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+    .pipeline {
+      background: var(--surface); border: 1px solid rgba(51, 65, 85, 0.75);
+      border-radius: 14px; padding: 16px 20px; display: flex; justify-content: space-between;
+      align-items: center; flex-wrap: wrap; gap: 10px;
+    }
+    .pstep {
+      display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: #cbd5e1;
+      background: rgba(2, 6, 23, 0.6); padding: 7px 12px; border-radius: 999px; border: 1px solid #334155;
+    }
+    .pstep span { color: var(--accent); font-weight: 800; }
+  </style>
+</head>
+<body>
+  <div class="grid-bg"></div>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand"><span class="dot"></span><span>Autonomous Disaster Rescue Monitor</span></div>
+      <div class="pill">System Status: <b id="lState">CONNECTING...</b> &nbsp;|&nbsp; <b id="lAuto" style="color:#86efac;">100% Autonomous</b></div>
+    </div>
+
+    <section class="hero">
+      <div class="tag">AUTONOMOUS SEARCH &amp; RESCUE SYSTEM</div>
+      <h1>Autonomous Disaster Rescue Monitor</h1>
+      <p class="lead">
+        Real-time autonomous indoor exploration, SLAM mapping, multi-sensor survivor verification,
+        semantic clue reasoning, and safe return-to-base — engineered with zero manual teleoperation.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="/monitor">Open Live Monitor &rarr;</a>
+        <button class="btn btn-go" onclick="startAndOpen()">&#9654; Start Mission &amp; Open Monitor</button>
+      </div>
+      <div class="live-strip">
+        <div class="stat"><div class="k">Mission State</div><div class="v" id="kSt">-</div></div>
+        <div class="stat"><div class="k">Survivors Rescued</div><div class="v" id="kRes">-</div></div>
+        <div class="stat"><div class="k">Landmarks Mapped</div><div class="v" id="kLm">-</div></div>
+        <div class="stat"><div class="k">IMU Stability</div><div class="v" id="kImu">STABLE</div></div>
+      </div>
+    </section>
+
+    <div class="cards">
+      <div class="fcard">
+        <h3>Autonomous SLAM &amp; Frontier Recovery</h3>
+        <p>Builds occupancy maps live with zero prior floorplan, navigating corridors and doorways with safe unknown-gain frontier fallback.</p>
+      </div>
+      <div class="fcard">
+        <h3>Hybrid Vision + LiDAR Localization</h3>
+        <p>Combines YOLOv8n human detection, OpenCV HSV color cues, Night CLAHE contrast boost, and coherent LiDAR ray projection into map coordinates.</p>
+      </div>
+      <div class="fcard">
+        <h3>Virtual Multi-Sensor Fusion AI</h3>
+        <p>Fuses vision, LiDAR, wall-occluded LWIR thermal, acoustic mic, stationary seismic probe, and supplementary CO2 into candidate vs. verified scores.</p>
+      </div>
+      <div class="fcard">
+        <h3>ML Scene &amp; IMU Stability Guard</h3>
+        <p>Trained RandomForest scene classifier and live IMU pitch/roll monitor dynamically adapt navigation speed limits around narrow debris and blocked routes.</p>
+      </div>
+      <div class="fcard">
+        <h3>Semantic Memory &amp; Hint Reasoning</h3>
+        <p>Stores deduplicated survivors, mapped landmarks, and blocked passages while resolving structured natural-language clues to find secondary rooms.</p>
+      </div>
+      <div class="fcard">
+        <h3>Safe Autonomous Mission Loop</h3>
+        <p>Supports Pause/Resume state preservation, Night Rescue Mode, JSON telemetry export, and automated return to the green Rescue Base pad.</p>
+      </div>
+    </div>
+
+    <div class="pipeline">
+      <div class="pstep"><span>01</span> Explore Unknown Map</div>
+      <div class="pstep"><span>02</span> Detect &amp; Verify Survivors</div>
+      <div class="pstep"><span>03</span> Decode Organizer Hint</div>
+      <div class="pstep"><span>04</span> Revisit Clue Landmark</div>
+      <div class="pstep"><span>05</span> Return to Base</div>
+    </div>
+  </div>
+<script>
+async function pollLanding() {
+  try {
+    const r = await fetch('/api/state');
+    const d = await r.json();
+    const ms = d.mission_status || {};
+    const mem = d.semantic_memory || {};
+    const sum = mem.summary || ms.summary || {};
+    const sc = d.scene_decision || {};
+    const st = ms.state || 'WAITING';
+    document.getElementById('lState').textContent = st;
+    document.getElementById('kSt').textContent = st;
+    document.getElementById('kRes').textContent = (sum.total_survivors_rescued || 0) + ' / ' + (sum.total_survivors_detected || 0);
+    document.getElementById('kLm').textContent = sum.landmarks_mapped || 0;
+    document.getElementById('kImu').textContent = sc.stability_status || 'STABLE';
+  } catch (e) {}
+}
+async function startAndOpen() {
+  try {
+    await fetch('/api/command', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({cmd: 'start'})});
+  } catch (e) {}
+  window.location = '/monitor';
+}
+setInterval(pollLanding, 2000);
+pollLanding();
+</script>
+</body>
+</html>
+"""
+
 DASHBOARD_HTML = """<!doctype html>
 <html lang="en">
 <head>
@@ -59,7 +273,8 @@ DASHBOARD_HTML = """<!doctype html>
 </head>
 <body>
   <h1>Autonomous Disaster Rescue Monitor</h1>
-  <div class="sub" style="justify-content: flex-end;">
+  <div class="sub" style="justify-content: space-between;">
+    <a href="/" style="color:#38bdf8;text-decoration:none;font-weight:600;">&larr; Overview</a>
     <span style="color:#86efac;font-weight:700;">Manual Interventions: 0 (100% Autonomous)</span>
   </div>
   <div class="steps" id="stepsBar">
@@ -519,6 +734,13 @@ class WebDashboardNode(Node):
             def do_GET(self):
                 path = self.path.split('?')[0]
                 if path == '/':
+                    body = LANDING_HTML.encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif path == '/monitor':
                     body = DASHBOARD_HTML.encode('utf-8')
                     self.send_response(200)
                     self.send_header('Content-Type', 'text/html; charset=utf-8')

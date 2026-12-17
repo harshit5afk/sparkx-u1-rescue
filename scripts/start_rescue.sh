@@ -5,8 +5,10 @@ source /opt/ros/humble/setup.bash
 export TURTLEBOT3_MODEL=waffle
 export GAZEBO_MODEL_DATABASE_URI=""
 
-echo "[1/5] Cleaning old Gazebo processes..."
+echo "[1/5] Cleaning old Gazebo and SparkX processes..."
 killall -9 gzserver gzclient 2>/dev/null || true
+pkill -f "web_dashboard|mission_controller|perception_node|ml_navigator_node|virtual_sensors_node|sensor_fusion_node|mock_organizer_node|explore_node" 2>/dev/null || true
+sleep 1
 
 echo "[2/5] Preparing tuned Nav2 params for WSL2..."
 cp /opt/ros/humble/share/nav2_bringup/params/nav2_params.yaml /tmp/sparkx_nav2_params.yaml
